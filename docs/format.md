@@ -55,8 +55,10 @@ Example:
 ```
 
 `n` is the number of payload bytes immediately following the header.
-Payload is considered to be a literal text encoding of an element, with inclusion of any whitespace.
-Note that payload must be a valid `muh-sexpr` document.
+The span must contain exactly one complete element. Whitespace and comments
+around that element count toward `n`. The wrapper preserves the element’s type
+and adds no level of nesting. A cursor can skip the declared span without
+examining its contents. Only parsing the span validates the enclosed element.
 
 Example:
 
@@ -119,7 +121,7 @@ Example:
 
 ### 4. Whitespace and comments
 
-ASCII whitespace is ignored only **between complete elements**, which means NOT inside headers, sized byte chunks and sized elements.
+ASCII whitespace is ignored between elements. Inside a sized element it counts toward the declared length. Whitespace inside a byte chunk is payload.
 
 A comment starts with `#` and continues until LF or CRLF. Comments are recognized only between complete elements.
 

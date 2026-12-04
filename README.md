@@ -2,6 +2,26 @@
 
 ![A group containing the short chunk name and a three-byte payload, fox.](docs/wire-example.svg)
 
+## The format
+
+A document is a sequence of groups and byte chunks. Here’s a player record:
+
+```text
+({player}
+  ({name} [3B]fox)
+  [11E]({hp} {42})
+  ({note} [END]Found a key.
+Try the north door.END))
+```
+
+Parentheses group children in order. `{name}` is a short byte chunk.
+`[3B]fox` takes three literal bytes, while `[END]` takes everything up to the
+first matching `END`, including the newline. `[11E]` wraps one complete element, the
+`({hp} {42})` group. Call `Next()` to enter it, or `SkipSized()` at its header
+to advance past all eleven bytes without validating the contents.
+
+## Go library
+
 Install with `go get github.com/UberDever/muh-sexpr@v0.1.0`.
 
 muh-sexpr is a Go library for applications that own their data format. One

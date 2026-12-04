@@ -21,7 +21,10 @@ type Event struct {
 	Kind  EventKind
 	Bytes []byte
 }
-type boundary struct{ limit, depth int }
+type boundary struct {
+	limit, depth int
+	seen         bool
+}
 
 // Cursor walks nested elements in document order.
 type Cursor struct {
@@ -34,16 +37,16 @@ type Cursor struct {
 // NewCursor traverses src without copying its payloads.
 func NewCursor(src []byte) *Cursor { return &Cursor{src: src, limit: len(src)} }
 func space(b byte) bool            { return b == ' ' || (b >= '\t' && b <= '\r') }
-func (c *Cursor) fail(offset int, msg string) (Event, error) {
+func (c *Cursor) fail(offset int, msg string) error {
 	c.err = fmt.Errorf("muh-sexpr at byte %d: %s", offset, msg)
-	return Event{}, c.err
+	return c.err
 }
 func (c *Cursor) chunk(start, end int) Event { return Event{Chunk, c.src[start:end:end]} }
 
-// Next returns io.EOF after the last complete element. Sized documents are transparent.
-func (c *Cursor) Next() (Event, error) {
+// ready skips inter-element trivia and checks completed sized spans.
+func (c *Cursor) ready() error {
 	if c.err != nil {
-		return Event{}, c.err
+		return c.err
 	}
 	for {
 		if c.pos == c.limit {
@@ -51,37 +54,128 @@ func (c *Cursor) Next() (Event, error) {
 				if c.depth != 0 {
 					return c.fail(c.limit, "unclosed group")
 				}
-				return Event{}, io.EOF
+				return io.EOF
 			}
 			last := c.bounds[len(c.bounds)-1]
 			if c.depth != last.depth {
-				return c.fail(c.limit, "group crosses sized document boundary")
+				return c.fail(c.limit, "group crosses sized element boundary")
+			}
+			if !last.seen {
+				return c.fail(c.limit, "empty sized element")
 			}
 			c.limit = last.limit
 			c.bounds = c.bounds[:len(c.bounds)-1]
 			continue
 		}
 		b := c.src[c.pos]
-		c.pos++
-		switch b {
-		case '#':
+		if space(b) {
+			c.pos++
+			continue
+		}
+		if b == '#' {
 			for c.pos < c.limit && c.src[c.pos] != '\n' {
 				c.pos++
 			}
+			continue
+		}
+		if len(c.bounds) > 0 {
+			last := &c.bounds[len(c.bounds)-1]
+			if c.depth == last.depth && last.seen {
+				return c.fail(c.pos, "extra element in sized span")
+			}
+		}
+		return nil
+	}
+}
+
+func (c *Cursor) markElement() {
+	if len(c.bounds) > 0 {
+		last := &c.bounds[len(c.bounds)-1]
+		if c.depth == last.depth {
+			last.seen = true
+		}
+	}
+}
+
+// header examines a bracket header without advancing the cursor. For B and E
+// it also checks the declared length against the enclosing span.
+func (c *Cursor) header() (kind byte, start, end int, err error) {
+	tail := c.src[c.pos+1 : c.limit]
+	i := bytes.IndexByte(tail, ']')
+	if i < 0 {
+		return 0, 0, 0, c.fail(c.limit, "unclosed header")
+	}
+	if i == 0 {
+		return 0, 0, 0, c.fail(c.pos+1, "empty header")
+	}
+	header := tail[:i]
+	numeric := i > 1 && (header[i-1] == 'B' || header[i-1] == 'E')
+	for j, b := range header {
+		if space(b) {
+			return 0, 0, 0, c.fail(c.pos+1+j, "whitespace in header")
+		}
+		if j < i-1 && (b < '0' || b > '9') {
+			numeric = false
+		}
+	}
+	start = c.pos + i + 2
+	if !numeric {
+		return 0, start, 0, nil
+	}
+	n, err := strconv.ParseUint(string(header[:i-1]), 10, 64)
+	if err != nil || n > uint64(c.limit-start) {
+		return 0, 0, 0, c.fail(c.limit, "size exceeds available bytes")
+	}
+	if header[i-1] == 'E' && n == 0 {
+		return 0, 0, 0, c.fail(start, "empty sized element")
+	}
+	return header[i-1], start, start + int(n), nil
+}
+
+// SkipSized skips the next [nE] element using its declared length. It checks
+// the header and bounds but trusts the skipped contents. It returns false for
+// other elements and group ends, leaving them for Next, and io.EOF at document end.
+func (c *Cursor) SkipSized() (bool, error) {
+	if err := c.ready(); err != nil {
+		return false, err
+	}
+	if c.src[c.pos] != '[' {
+		return false, nil
+	}
+	kind, _, end, err := c.header()
+	if err != nil || kind != 'E' {
+		return false, err
+	}
+	c.markElement()
+	c.pos = end
+	return true, nil
+}
+
+// Next enters sized elements transparently and returns io.EOF at document end.
+func (c *Cursor) Next() (Event, error) {
+	for {
+		if err := c.ready(); err != nil {
+			return Event{}, err
+		}
+		c.markElement()
+		switch c.src[c.pos] {
 		case '(':
+			c.pos++
 			c.depth++
 			return Event{Kind: BeginGroup}, nil
 		case ')':
 			if c.depth == 0 || (len(c.bounds) > 0 && c.depth == c.bounds[len(c.bounds)-1].depth) {
-				return c.fail(c.pos-1, "unexpected closing parenthesis")
+				return Event{}, c.fail(c.pos, "unexpected closing parenthesis")
 			}
+			c.pos++
 			c.depth--
 			return Event{Kind: EndGroup}, nil
 		case '{':
+			c.pos++
 			start := c.pos
 			depth := 1
 			for c.pos < c.limit {
-				b = c.src[c.pos]
+				b := c.src[c.pos]
 				c.pos++
 				switch b {
 				case '{':
@@ -93,53 +187,31 @@ func (c *Cursor) Next() (Event, error) {
 					}
 				}
 			}
-			return c.fail(c.limit, "unclosed brace")
+			return Event{}, c.fail(c.limit, "unclosed brace")
 		case '[':
-			tail := c.src[c.pos:c.limit]
-			i := bytes.IndexByte(tail, ']')
-			if i < 0 {
-				return c.fail(c.limit, "unclosed header")
+			kind, start, end, err := c.header()
+			if err != nil {
+				return Event{}, err
 			}
-			if i == 0 {
-				return c.fail(c.pos, "empty header")
-			}
-			header := tail[:i]
-			numeric := len(header) > 1 && (header[i-1] == 'B' || header[i-1] == 'E')
-			for j, b := range header {
-				if space(b) {
-					return c.fail(c.pos+j, "whitespace in header")
-				}
-				if j < i-1 && (b < '0' || b > '9') {
-					numeric = false
-				}
-			}
-			c.pos += i + 1
-			if numeric {
-				n, err := strconv.ParseUint(string(header[:i-1]), 10, 64)
-				if err != nil || n > uint64(c.limit-c.pos) {
-					return c.fail(c.limit, "size exceeds available bytes")
-				}
-				end := c.pos + int(n)
-				if header[i-1] == 'B' {
-					ev := c.chunk(c.pos, end)
-					c.pos = end
-					return ev, nil
-				}
-				c.bounds = append(c.bounds, boundary{c.limit, c.depth})
+			switch kind {
+			case 'B':
+				c.pos = end
+				return c.chunk(start, end), nil
+			case 'E':
+				c.bounds = append(c.bounds, boundary{limit: c.limit, depth: c.depth})
+				c.pos = start
 				c.limit = end
 				continue
 			}
-			n := bytes.Index(c.src[c.pos:c.limit], header)
+			sentinel := c.src[c.pos+1 : start-1]
+			n := bytes.Index(c.src[start:c.limit], sentinel)
 			if n < 0 {
-				return c.fail(c.limit, "missing closing sentinel")
+				return Event{}, c.fail(c.limit, "missing closing sentinel")
 			}
-			ev := c.chunk(c.pos, c.pos+n)
-			c.pos += n + i
-			return ev, nil
+			c.pos = start + n + len(sentinel)
+			return c.chunk(start, start+n), nil
 		default:
-			if !space(b) {
-				return c.fail(c.pos-1, "unexpected byte between elements")
-			}
+			return Event{}, c.fail(c.pos, "unexpected byte between elements")
 		}
 	}
 }
