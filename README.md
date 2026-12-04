@@ -1,5 +1,7 @@
 # muh-sexpr
 
+![A group containing the short chunk name and a three-byte payload, fox.](docs/wire-example.svg)
+
 muh-sexpr is a Go library for applications that own their data format. One
 parser handles readable fields, verbatim multiline text, and raw binary. A
 length-prefixed chunk lets an in-memory reader borrow the payload or skip

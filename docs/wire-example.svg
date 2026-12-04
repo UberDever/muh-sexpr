@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="184" viewBox="0 0 840 184" role="img" aria-labelledby="title desc">
+  <title id="title">A muh-sexpr group on the wire</title>
+  <desc id="desc">The group ({name}[3B]fox) contains a short chunk, name, and a sized chunk. The length header says the next three bytes are the payload fox.</desc>
+  <rect width="840" height="184" rx="14" fill="#132c2c"/>
+  <g font-family="ui-monospace, 'DejaVu Sans Mono', monospace" text-anchor="middle">
+    <g font-size="56" font-weight="bold">
+      <text x="106" y="98" fill="#a2c2b9">(</text>
+      <text x="235" y="98" fill="#f3eddb">{name}</text>
+      <text x="427" y="98" fill="#f5ba70">[3B]</text>
+      <text x="570" y="98" fill="#94dfb6">fox</text>
+      <text x="664" y="98" fill="#a2c2b9">)</text>
+    </g>
+    <g fill="none" stroke-width="2">
+      <path d="M136 112v6h198v-6" stroke="#f3eddb"/>
+      <path d="M360 112v6h134v-6" stroke="#f5ba70"/>
+      <path d="M519 112v6h102v-6" stroke="#94dfb6"/>
+    </g>
+    <g font-size="16">
+      <text x="235" y="147" fill="#f3eddb">short chunk</text>
+      <text x="427" y="147" fill="#f5ba70">byte count</text>
+      <text x="570" y="147" fill="#94dfb6">payload</text>
+    </g>
+  </g>
+</svg>
