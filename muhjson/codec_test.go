@@ -1,0 +1,62 @@
+package muhjson
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestMapping(t *testing.T) {
+	for wire, want := range map[string]any{
+		"({} {} {null} {a} {:first} {a} {::last})":      map[string]any{"": nil, "a": ":last"},
+		"({true} {false} {1.00e+40} {:42} {:} () ({}))": []any{true, false, json.Number("1.00e+40"), "42", "", []any{}, map[string]any{}},
+		"[5B]:}雪": "}雪",
+	} {
+		got, err := Unmarshal([]byte(wire))
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q: %#v, %v", wire, got, err)
+		}
+		data, err := Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err = Unmarshal(data)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatal(got, err)
+		}
+	}
+	for _, wire := range []string{"", "{}", "{01}", "{1 }", "{NaN}", "{true}()", "({} {key})", "({} () {1})", "{:\xff}", "({} {\xff} {null})", "({1}"} {
+		if _, err := Unmarshal([]byte(wire)); err == nil {
+			t.Errorf("accepted %q", wire)
+		}
+	}
+	for _, v := range []any{json.Number(""), json.Number("true"), "\xff", map[string]any{"\xff": nil}} {
+		if _, err := Marshal(v); err == nil {
+			t.Errorf("accepted %#v", v)
+		}
+	}
+}
+
+func TestCompactWire(t *testing.T) {
+	v := map[string]any{"k": "value", "n": json.Number("123")}
+	data, err := Marshal(v)
+	if err != nil || string(data) != "({}{k}{:value}{n}{123})" {
+		t.Fatalf("encoded %q: %v", data, err)
+	}
+	for _, s := range []string{"", "}", "{", "}{", "{x}", "#\x00\n", strings.Repeat("x", 63), strings.Repeat("x", 64), strings.Repeat("x", 65)} {
+		v := map[string]any{s: s}
+		data, err := Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Unmarshal(data)
+		if err != nil || !reflect.DeepEqual(got, v) {
+			t.Fatalf("%q: %#v %v", s, got, err)
+		}
+	}
+	old, err := Unmarshal([]byte("([0B][1B]k[6B]:value[1B]n[3B]123)"))
+	if err != nil || !reflect.DeepEqual(old, v) {
+		t.Fatalf("previous encoding: %#v %v", old, err)
+	}
+}
