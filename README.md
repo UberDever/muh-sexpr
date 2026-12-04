@@ -2,17 +2,19 @@
 
 ![A group containing the short chunk name and a three-byte payload, fox.](docs/wire-example.svg)
 
+Install with `go get github.com/UberDever/muh-sexpr@v0.1.0`.
+
 muh-sexpr is a Go library for applications that own their data format. One
 parser handles readable fields, verbatim multiline text, and raw binary. A
 length-prefixed chunk lets an in-memory reader borrow the payload or skip
-straight to the next field. Braced and sentinel chunks require scanning for
-their closing delimiter.
+straight to the next field.
 
-A game can store a level name as UTF-8 and its tile grid as packed integers.
-The application owns the field widths, byte order, and version transitions.
-JSON is a good choice when consumers need standard tooling for objects and arrays.
+You can use it for:
+- A game that stores a level name as UTF-8 and its tile grid as packed integers.
+- The application that owns the field widths, byte order, and version transitions.
+- JSONy general configuration since we have [muh-json](muhjson/)
+- Intermediate format for generic trees, XML-esque
 
-Install with `go get github.com/UberDever/muh-sexpr@v0.1.0`.
 
 | API | Use |
 | --- | --- |
@@ -28,8 +30,10 @@ check `Encoder.Finish()`, then flush.
 
 ## Performance
 
+Safe to say, could be better than JSON, if you want it too.
+
 - **Full save.** The same campaign took 362 ms to save as raw muh-sexpr
-  (384 MiB), 664 ms as streaming JSON (512 MiB), and 724 ms with the earlier
+  (384 MiB), 664 ms as streaming JSON (512 MiB), and 724 ms with the heavier
   base64 muh-sexpr layout (513 MiB). Each timed save included file sync,
   atomic replacement, and directory sync. [Save benchmark](integration/save_test.go)
 - **Partial read.** With an 8 MiB ASCII field before the requested string, a sized
