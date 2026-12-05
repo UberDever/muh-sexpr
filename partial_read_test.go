@@ -11,28 +11,28 @@ import (
 	sx "github.com/UberDever/muh-sexpr"
 )
 
-// The fixture is a flat record of string fields. Read the whole record,
-// retaining only the requested field, just like the partial JSON struct.
+// The r group holds fields p (payload) and t (target). Each field group
+// contains one chunk, allowing the same schema for every payload encoding.
 func readTarget(data []byte) (string, error) {
 	c := sx.NewCursor(data)
 	event, err := c.Next()
 	if err != nil {
 		return "", err
 	}
-	if event.Kind != sx.BeginGroup {
+	if event.Kind != sx.BeginGroup || event.Sigil != 'r' {
 		return "", fmt.Errorf("expected record")
 	}
 	var target string
 	for {
-		key, err := c.Next()
+		field, err := c.Next()
 		if err != nil {
 			return "", err
 		}
-		if key.Kind == sx.EndGroup {
+		if field.Kind == sx.EndGroup {
 			break
 		}
-		if key.Kind != sx.Chunk {
-			return "", fmt.Errorf("expected field name")
+		if field.Kind != sx.BeginGroup {
+			return "", fmt.Errorf("expected field group")
 		}
 		value, err := c.Next()
 		if err != nil {
@@ -41,8 +41,15 @@ func readTarget(data []byte) (string, error) {
 		if value.Kind != sx.Chunk {
 			return "", fmt.Errorf("expected field value")
 		}
-		if string(key.Bytes) == "target" {
+		if field.Sigil == 't' {
 			target = string(value.Bytes)
+		}
+		end, err := c.Next()
+		if err != nil {
+			return "", err
+		}
+		if end.Kind != sx.EndGroup {
+			return "", fmt.Errorf("expected end of field group")
 		}
 	}
 	if _, err = c.Next(); err != io.EOF {
@@ -80,11 +87,11 @@ func BenchmarkPartialRead(b *testing.B) {
 		}
 		fixtures := []fixture{
 			{"JSON", jsonData, readJSONTarget},
-			{"Sized", fmt.Appendf(nil, "(payload[%dB]%s target checkpoint)", size, payload), readTarget},
-			{"Braced", fmt.Appendf(nil, "(payload{%s}target checkpoint)", payload), readTarget},
+			{"Sized", fmt.Appendf(nil, "r(p([%dB]%s)t(checkpoint))", size, payload), readTarget},
+			{"Braced", fmt.Appendf(nil, "r(p({%s})t(checkpoint))", payload), readTarget},
 		}
 		if size > 0 {
-			fixtures = append(fixtures, fixture{"Symbol", fmt.Appendf(nil, "(payload %s target checkpoint)", payload), readTarget})
+			fixtures = append(fixtures, fixture{"Symbol", fmt.Appendf(nil, "r(p(%s)t(checkpoint))", payload), readTarget})
 		}
 		for _, tc := range fixtures {
 			b.Run(strconv.Itoa(size)+"/"+tc.name, func(b *testing.B) {

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io"
 	"strconv"
+
+	"github.com/UberDever/muh-sexpr/internal/syntax"
 )
 
 // Encoder emits canonical sized chunks directly to w. Buffer w for small fields.
@@ -27,11 +29,30 @@ func (e *Encoder) write(p []byte) error {
 	return e.err
 }
 
-// BeginGroup opens a group.
+// prefix prepares the optional sigil and opener in the encoder's header buffer.
+func (e *Encoder) prefix(sigil, opener byte) []byte {
+	h := e.header[:0]
+	if sigil != 0 {
+		if !syntax.SigilByte(sigil) && e.err == nil {
+			e.err = errors.New("invalid sigil")
+		}
+		h = append(h, sigil)
+	}
+	return append(h, opener)
+}
+
+// BeginGroup opens an untagged group.
 func (e *Encoder) BeginGroup() error {
+	return e.BeginGroupWithSigil(0)
+}
+
+// BeginGroupWithSigil opens a group carrying sigil. Zero opens an untagged group.
+func (e *Encoder) BeginGroupWithSigil(sigil byte) error {
+	if err := e.write(e.prefix(sigil, '(')); err != nil {
+		return err
+	}
 	e.depth++
-	e.header[0] = '('
-	return e.write(e.header[:1])
+	return nil
 }
 
 // EndGroup closes the innermost open group.
@@ -49,7 +70,12 @@ func (e *Encoder) EndGroup() error {
 
 // Chunk writes data with a byte-length header.
 func (e *Encoder) Chunk(data []byte) error {
-	h := append(e.header[:0], '[')
+	return e.ChunkWithSigil(0, data)
+}
+
+// ChunkWithSigil writes a sized chunk carrying sigil. Zero writes an untagged chunk.
+func (e *Encoder) ChunkWithSigil(sigil byte, data []byte) error {
+	h := e.prefix(sigil, '[')
 	h = strconv.AppendInt(h, int64(len(data)), 10)
 	h = append(h, 'B', ']')
 	if err := e.write(h); err != nil {

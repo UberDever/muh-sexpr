@@ -127,6 +127,25 @@ within the current sized element or document.
 A symbol decodes to a byte chunk containing its bytes. For example,
 `(hp 0042)` decodes to the same group as `({hp} {0042})`.
 
+#### 3.7 Sigils
+
+A sigil is an optional one-byte tag on a group or chunk. It may appear
+immediately before the element or before any `[nE]` wrapper enclosing that
+element. Each resulting node may carry at most one sigil. Symbols are always
+untagged.
+
+At the start of an element, a byte from `!` through `~` (ASCII), excluding
+`()[]{}#`, is a sigil if the next byte is `(`, `{`, or `[` within the same
+span. Thus `k()` is a group tagged `k`, while `k ()` is the symbol `k`
+followed by an untagged group. In `key()`, the entire word is one symbol.
+
+* `k{fox}`, `k[3B]fox`, and `k[END]foxEND` all yield the same tagged chunk.
+* `k[5E]{fox}` and `[6E]k{fox}` also yield that chunk. Each length counts
+  exactly the bytes after its own header.
+* `g(k{fox})` tags two separate nodes. `g[6E]k{fox}` is invalid because
+  both sigils would tag the same node. `k[3E]fox` is invalid because the
+  enclosed element is a symbol.
+
 ---
 
 ### 4. Whitespace and comments

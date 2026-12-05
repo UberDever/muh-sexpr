@@ -24,6 +24,18 @@ const (
 	actors = 64
 )
 
+// Group sigils identify records in the campaign layout.
+const (
+	campaignGroup  = 'c'
+	inventoryGroup = 'i'
+	namesGroup     = 'n'
+	levelGroup     = 'l'
+	actorsGroup    = 'a'
+	eventsGroup    = 'e'
+	tileGroup      = 't'
+	atlasGroup     = 'x'
+)
+
 var names = [...]string{"Márta", "灰の騎士", "Крот", "Écho"}
 
 // In-memory game state. Each tile already occupies four little-endian bytes.
@@ -93,16 +105,16 @@ func replaceSnapshot(path string, encode func(io.Writer) error) error {
 
 func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 	enc := sx.NewEncoder(out)
-	begin := func() { enc.BeginGroup() }
+	begin := func(tag byte) { enc.BeginGroupWithSigil(tag) }
 	end := func() { enc.EndGroup() }
 	var writeErr error
-	// Separate each symbol from the preceding field, including another symbol.
+	// A trailing space separates a symbol from the next symbol or tagged element.
 	symbol := func(data []byte) {
 		if writeErr == nil {
-			_, writeErr = io.WriteString(out, " ")
+			_, writeErr = out.Write(data)
 		}
 		if writeErr == nil {
-			_, writeErr = out.Write(data)
+			_, writeErr = io.WriteString(out, " ")
 		}
 	}
 	field := func(s string) { symbol([]byte(s)) }
@@ -120,8 +132,7 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 		}
 	}
 	var packed [actors * 10]byte
-	begin()
-	field("campaign")
+	begin(campaignGroup)
 	if legacy {
 		number(3)
 	} else {
@@ -130,31 +141,27 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 	enc.Chunk([]byte("The Lantern Below"))
 	number(1729)
 	number(804031)
-	begin()
-	field("inventory")
+	begin(inventoryGroup)
 	enc.Chunk([]byte("silver key"))
 	number(2)
 	field("torch")
 	number(7)
 	end()
 	if !legacy {
-		begin()
-		field("names")
+		begin(namesGroup)
 		for _, name := range names {
 			field(name)
 		}
 		end()
 	}
 	for level := 0; level < levels; level++ {
-		begin()
-		field("level")
+		begin(levelGroup)
 		number(level)
 		enc.Chunk(fmt.Appendf(nil, "洞窟 %d", level))
-		begin()
-		field("actors")
+		begin(actorsGroup)
 		if legacy {
 			for _, a := range game.residents[level] {
-				begin()
+				enc.BeginGroup()
 				number(int(a.id))
 				field(names[a.name])
 				number(int(a.x))
@@ -167,14 +174,12 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 			enc.Chunk(packed[:])
 		}
 		end()
-		begin()
-		field("events")
+		begin(eventsGroup)
 		field("door.opens")
 		number(804032 + level)
 		number(level % actors)
 		end()
-		begin()
-		field("tiles/u32le")
+		begin(tileGroup)
 		number(512)
 		number(512)
 		blob(game.blobs[level])
@@ -182,8 +187,7 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 		end()
 	}
 	for id := 0; id < assets; id++ {
-		begin()
-		field("atlas/rgba8")
+		begin(atlasGroup)
 		number(id)
 		number(512)
 		number(512)
@@ -228,27 +232,32 @@ func TestRoguelikeSaveLoad(t *testing.T) {
 		t.Fatalf("unexpected size %d", len(data))
 	}
 	cur := sx.NewCursor(data)
-	next := func(kind sx.EventKind) []byte {
+	next := func(kind sx.EventKind) sx.Event {
 		t.Helper()
 		ev, err := cur.Next()
 		check(err)
 		if ev.Kind != kind {
 			t.Fatalf("expected event %v, got %v", kind, ev.Kind)
 		}
-		return ev.Bytes
+		return ev
 	}
-	open := func() { next(sx.BeginGroup) }
+	open := func(tag byte) {
+		t.Helper()
+		if got := next(sx.BeginGroup).Sigil; got != tag {
+			t.Fatalf("want group %q, got %q", tag, got)
+		}
+	}
 	closeGroup := func() { next(sx.EndGroup) }
 	label := func(want string) {
 		t.Helper()
-		got := next(sx.Chunk)
+		got := next(sx.Chunk).Bytes
 		if string(got) != want {
 			t.Fatalf("want %q, got %q", want, got)
 		}
 	}
 	integer := func(want int) {
 		t.Helper()
-		got, err := strconv.Atoi(string(next(sx.Chunk)))
+		got, err := strconv.Atoi(string(next(sx.Chunk).Bytes))
 		check(err)
 		if got != want {
 			t.Fatalf("want %d, got %d", want, got)
@@ -256,38 +265,33 @@ func TestRoguelikeSaveLoad(t *testing.T) {
 	}
 	readBlob := func(index int) {
 		t.Helper()
-		payload := next(sx.Chunk)
+		payload := next(sx.Chunk).Bytes
 		if len(payload) != 1<<20 || sha256.Sum256(payload) != hashes[index] {
 			t.Fatalf("corrupted blob %d", index)
 		}
 	}
-	open()
-	label("campaign")
+	open(campaignGroup)
 	integer(4)
 	label("The Lantern Below")
 	integer(1729)
 	integer(804031)
-	open()
-	label("inventory")
+	open(inventoryGroup)
 	label("silver key")
 	integer(2)
 	label("torch")
 	integer(7)
 	closeGroup()
-	open()
-	label("names")
+	open(namesGroup)
 	for _, name := range names {
 		label(name)
 	}
 	closeGroup()
 	for level := 0; level < levels; level++ {
-		open()
-		label("level")
+		open(levelGroup)
 		integer(level)
 		label(fmt.Sprintf("洞窟 %d", level))
-		open()
-		label("actors")
-		packed := next(sx.Chunk)
+		open(actorsGroup)
+		packed := next(sx.Chunk).Bytes
 		if len(packed) != actors*10 {
 			t.Fatalf("actor data length %d", len(packed))
 		}
@@ -299,14 +303,12 @@ func TestRoguelikeSaveLoad(t *testing.T) {
 			}
 		}
 		closeGroup()
-		open()
-		label("events")
+		open(eventsGroup)
 		label("door.opens")
 		integer(804032 + level)
 		integer(level % actors)
 		closeGroup()
-		open()
-		label("tiles/u32le")
+		open(tileGroup)
 		integer(512)
 		integer(512)
 		readBlob(level)
@@ -314,8 +316,7 @@ func TestRoguelikeSaveLoad(t *testing.T) {
 		closeGroup()
 	}
 	for id := 0; id < assets; id++ {
-		open()
-		label("atlas/rgba8")
+		open(atlasGroup)
 		integer(id)
 		integer(512)
 		integer(512)

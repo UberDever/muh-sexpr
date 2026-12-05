@@ -9,3 +9,8 @@ func SymbolByte(b byte) bool {
 		return !Space(b)
 	}
 }
+
+// SigilByte reports whether b can prefix the encoding of a group or chunk.
+func SigilByte(b byte) bool {
+	return b >= '!' && b <= '~' && SymbolByte(b)
+}
