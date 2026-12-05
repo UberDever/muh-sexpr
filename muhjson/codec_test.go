@@ -41,7 +41,7 @@ func TestMapping(t *testing.T) {
 func TestCompactWire(t *testing.T) {
 	v := map[string]any{"k": "value", "n": json.Number("123")}
 	data, err := Marshal(v)
-	if err != nil || string(data) != "({}{k}{:value}{n}{123})" {
+	if err != nil || string(data) != "({}k :value n 123)" {
 		t.Fatalf("encoded %q: %v", data, err)
 	}
 	for _, s := range []string{"", "}", "{", "}{", "{x}", "#\x00\n", strings.Repeat("x", 63), strings.Repeat("x", 64), strings.Repeat("x", 65)} {
@@ -58,5 +58,26 @@ func TestCompactWire(t *testing.T) {
 	old, err := Unmarshal([]byte("([0B][1B]k[6B]:value[1B]n[3B]123)"))
 	if err != nil || !reflect.DeepEqual(old, v) {
 		t.Fatalf("previous encoding: %#v %v", old, err)
+	}
+}
+
+func TestSymbolEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		wire  string
+	}{
+		{[]any{nil, true, false, json.Number("1.20e+3"), "", "雪"}, "(null true false 1.20e+3 : :雪)"},
+		{map[string]any{"": "a#b", "two words": ":"}, "({}{}{:a#b}{two words}::)"},
+		{strings.Repeat("x", 64), ":" + strings.Repeat("x", 64)},
+		{strings.Repeat("x", 65), "[66B]:" + strings.Repeat("x", 65)},
+	} {
+		data, err := Marshal(tc.value)
+		if err != nil || string(data) != tc.wire {
+			t.Fatalf("Marshal(%v) = %q, %v; want %q", tc.value, data, err, tc.wire)
+		}
+		got, err := Unmarshal(data)
+		if err != nil || !reflect.DeepEqual(got, tc.value) {
+			t.Fatalf("Unmarshal(%q) = %#v, %v", data, got, err)
+		}
 	}
 }

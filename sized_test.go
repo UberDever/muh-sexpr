@@ -24,7 +24,7 @@ func TestSizedElement(t *testing.T) {
 func TestSkipSized(t *testing.T) {
 	// Skipping trusts the contents, stops at the next sibling, and leaves
 	// ordinary elements available to Next.
-	c := sx.NewCursor([]byte("# comment\n[3E]!!![1B]x"))
+	c := sx.NewCursor([]byte("# comment\n[3E]]]}[1B]x"))
 	for _, want := range []bool{true, false} {
 		if got, err := c.SkipSized(); err != nil || got != want {
 			t.Fatalf("SkipSized() = %v, %v; want %v", got, err, want)

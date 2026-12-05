@@ -73,28 +73,20 @@ func BenchmarkPartialRead(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		var sized bytes.Buffer
-		enc := sx.NewEncoder(&sized)
-		enc.BeginGroup()
-		enc.Chunk([]byte("payload"))
-		enc.Chunk(payload)
-		enc.Chunk([]byte("target"))
-		enc.Chunk([]byte(record.Target))
-		enc.EndGroup()
-		if err := enc.Finish(); err != nil {
-			b.Fatal(err)
-		}
-		var braced bytes.Buffer
-		braced.WriteString("({payload}{")
-		braced.Write(payload)
-		braced.WriteString("}{target}{checkpoint})")
-		for _, tc := range []struct {
+		type fixture struct {
 			name string
 			data []byte
 			read func([]byte) (string, error)
-		}{
-			{"JSON", jsonData, readJSONTarget}, {"Sized", sized.Bytes(), readTarget}, {"Braced", braced.Bytes(), readTarget},
-		} {
+		}
+		fixtures := []fixture{
+			{"JSON", jsonData, readJSONTarget},
+			{"Sized", fmt.Appendf(nil, "(payload[%dB]%s target checkpoint)", size, payload), readTarget},
+			{"Braced", fmt.Appendf(nil, "(payload{%s}target checkpoint)", payload), readTarget},
+		}
+		if size > 0 {
+			fixtures = append(fixtures, fixture{"Symbol", fmt.Appendf(nil, "(payload %s target checkpoint)", payload), readTarget})
+		}
+		for _, tc := range fixtures {
 			b.Run(strconv.Itoa(size)+"/"+tc.name, func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {

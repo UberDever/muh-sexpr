@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	sx "github.com/UberDever/muh-sexpr"
+	"github.com/UberDever/muh-sexpr/internal/syntax"
 )
 
 const maxDepth = 10000
@@ -18,7 +19,7 @@ const maxDepth = 10000
 // Marshal encodes nil, bool, string, json.Number, []any, and map[string]any.
 // Nil maps and slices encode as null. Object keys are sorted.
 func Marshal(v any) ([]byte, error) {
-	size, err := wireSize(v, 0)
+	size, err := wireSizeBound(v, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -30,10 +31,25 @@ func braced(s string) bool {
 	return len(s) <= 64 && strings.IndexByte(s, '{') < 0 && strings.IndexByte(s, '}') < 0
 }
 
+func shortSymbol(s string, prefix bool) bool {
+	if len(s) > 64 || (s == "" && !prefix) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !syntax.SymbolByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func chunkSize(s string, prefix bool) int {
 	size := len(s)
 	if prefix {
 		size++
+	}
+	if shortSymbol(s, prefix) {
+		return size + 1 // Allow one separator between adjacent symbols.
 	}
 	if braced(s) {
 		return size + 2
@@ -45,15 +61,15 @@ func chunkSize(s string, prefix bool) int {
 	return total
 }
 
-func wireSize(v any, depth int) (int, error) {
+func wireSizeBound(v any, depth int) (int, error) {
 	if depth > maxDepth {
 		return 0, fmt.Errorf("muhjson: nesting exceeds %d", maxDepth)
 	}
 	switch x := v.(type) {
 	case nil:
-		return 6, nil
+		return 5, nil
 	case bool:
-		return len(strconv.FormatBool(x)) + 2, nil
+		return len(strconv.FormatBool(x)) + 1, nil
 	case string:
 		if !utf8.ValidString(x) {
 			return 0, fmt.Errorf("muhjson: invalid UTF-8 string")
@@ -66,11 +82,11 @@ func wireSize(v any, depth int) (int, error) {
 		return chunkSize(string(x), false), nil
 	case []any:
 		if x == nil {
-			return 6, nil
+			return 5, nil
 		}
 		size := 2
 		for _, value := range x {
-			n, err := wireSize(value, depth+1)
+			n, err := wireSizeBound(value, depth+1)
 			if err != nil {
 				return 0, err
 			}
@@ -79,14 +95,14 @@ func wireSize(v any, depth int) (int, error) {
 		return size, nil
 	case map[string]any:
 		if x == nil {
-			return 6, nil
+			return 5, nil
 		}
 		size := 4
 		for key, value := range x {
 			if !utf8.ValidString(key) {
 				return 0, fmt.Errorf("muhjson: invalid UTF-8 key")
 			}
-			n, err := wireSize(value, depth+1)
+			n, err := wireSizeBound(value, depth+1)
 			if err != nil {
 				return 0, err
 			}
@@ -102,6 +118,15 @@ func appendChunk(dst []byte, s string, prefix bool) []byte {
 	size := len(s)
 	if prefix {
 		size++
+	}
+	if shortSymbol(s, prefix) {
+		if len(dst) > 0 && syntax.SymbolByte(dst[len(dst)-1]) {
+			dst = append(dst, ' ')
+		}
+		if prefix {
+			dst = append(dst, ':')
+		}
+		return append(dst, s...)
 	}
 	if braced(s) {
 		dst = append(dst, '{')
@@ -128,11 +153,11 @@ func validNumber(s string) bool {
 	return (first == '-' || first >= '0' && first <= '9') && last >= '0' && last <= '9' && json.Valid([]byte(s))
 }
 
-// appendValue writes a value already validated by wireSize.
+// appendValue writes a value already validated by wireSizeBound.
 func appendValue(dst []byte, v any) []byte {
 	switch x := v.(type) {
 	case nil:
-		return append(dst, "{null}"...)
+		return appendChunk(dst, "null", false)
 	case bool:
 		return appendChunk(dst, strconv.FormatBool(x), false)
 	case string:
@@ -141,7 +166,7 @@ func appendValue(dst []byte, v any) []byte {
 		return appendChunk(dst, string(x), false)
 	case []any:
 		if x == nil {
-			return append(dst, "{null}"...)
+			return appendChunk(dst, "null", false)
 		}
 		dst = append(dst, '(')
 		for _, value := range x {
@@ -149,7 +174,7 @@ func appendValue(dst []byte, v any) []byte {
 		}
 	case map[string]any:
 		if x == nil {
-			return append(dst, "{null}"...)
+			return appendChunk(dst, "null", false)
 		}
 		dst = append(dst, "({}"...)
 		var local [8]string

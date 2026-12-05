@@ -50,22 +50,22 @@ check `Encoder.Finish()`, then flush.
 
 ## Performance
 
-Safe to say, could be better than JSON, if you want it too.
-
-- **Full save.** The same campaign took 362 ms to save as raw muh-sexpr
-  (384 MiB), 664 ms as streaming JSON (512 MiB), and 724 ms with the heavier
-  base64 muh-sexpr layout (513 MiB). Each timed save included file sync,
-  atomic replacement, and directory sync. [Save benchmark](integration/save_test.go)
-- **Partial read.** With an 8 MiB ASCII field before the requested string, a sized
-  chunk took 79 ns, a braced chunk took 4.67 ms, and JSON took 5.35 ms. All
-  inputs were already in memory. Each reader retained only the requested field
-  and consumed the whole record. [Read benchmark](partial_read_test.go)
-- **Generic JSON values.** The optional `muhjson` package preserves JSON types
-  on the same wire format. On 1,024 small records it used 1.46% more wire space
-  than JSON and decoded in 607 µs versus 1,539 µs with Go's `encoding/json`.
+- **Full save.** The campaign took 271 ms to save as raw muh-sexpr (384.3 MiB),
+  709 ms as streaming JSON (512.4 MiB), and 823 ms with the base64 muh-sexpr
+  layout (512.6 MiB). Both muh-sexpr layouts use symbols for eligible fields.
+  Each timed save includes file sync, atomic replacement, and directory sync.
+  [Save benchmark](integration/save_test.go)
+- **Partial read.** With an 8 MiB ASCII field before the requested string,
+  a sized chunk took 188 ns, a braced chunk 8.55 ms, a symbol 16.29 ms, and
+  JSON 13.08 ms. The sized header lets the reader skip the field by length.
+  Each reader consumed the whole in-memory record and retained only the target.
+  [Read benchmark](partial_read_test.go)
+- **Generic JSON values.** For 1,024 small records, `muhjson.Marshal` used
+  59,820 bytes, encoded in 0.73 ms, and decoded in 1.08 ms. Go's
+  `encoding/json` used 70,059 bytes, encoded in 0.84 ms, and decoded in 2.72 ms.
   [Type mapping](docs/muh-json.md) · [Codec benchmark](muhjson/benchmark_test.go)
 
-Results are medians of three local Linux/amd64 runs. Reproduce them with
+Times are medians of three Linux/amd64 runs with Go 1.27.4 on an Intel Xeon Platinum 8573C. Reproduce them with
 
 ```sh
 go test ./...

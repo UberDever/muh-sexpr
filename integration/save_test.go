@@ -95,7 +95,17 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 	enc := sx.NewEncoder(out)
 	begin := func() { enc.BeginGroup() }
 	end := func() { enc.EndGroup() }
-	field := func(s string) { enc.Chunk([]byte(s)) }
+	var writeErr error
+	// Separate each symbol from the preceding field, including another symbol.
+	symbol := func(data []byte) {
+		if writeErr == nil {
+			_, writeErr = io.WriteString(out, " ")
+		}
+		if writeErr == nil {
+			_, writeErr = out.Write(data)
+		}
+	}
+	field := func(s string) { symbol([]byte(s)) }
 	number := func(n int) { field(strconv.Itoa(n)) }
 	var encoded []byte
 	if legacy {
@@ -104,7 +114,7 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 	blob := func(raw []byte) {
 		if legacy {
 			base64.StdEncoding.Encode(encoded, raw)
-			enc.Chunk(encoded)
+			symbol(encoded)
 		} else {
 			enc.Chunk(raw)
 		}
@@ -117,12 +127,12 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 	} else {
 		number(4)
 	}
-	field("The Lantern Below")
+	enc.Chunk([]byte("The Lantern Below"))
 	number(1729)
 	number(804031)
 	begin()
 	field("inventory")
-	field("silver key")
+	enc.Chunk([]byte("silver key"))
 	number(2)
 	field("torch")
 	number(7)
@@ -139,7 +149,7 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 		begin()
 		field("level")
 		number(level)
-		field(fmt.Sprintf("洞窟 %d", level))
+		enc.Chunk(fmt.Appendf(nil, "洞窟 %d", level))
 		begin()
 		field("actors")
 		if legacy {
@@ -181,6 +191,9 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 		end()
 	}
 	end()
+	if writeErr != nil {
+		return writeErr
+	}
 	return enc.Finish()
 }
 

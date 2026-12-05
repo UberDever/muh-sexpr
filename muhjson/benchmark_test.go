@@ -33,10 +33,14 @@ func BenchmarkCodecs(b *testing.B) {
 	for i := range records {
 		records[i] = map[string]any{"port": json.Number(strconv.Itoa(8000 + i)), "host": fmt.Sprintf("node-%d", i), "enabled": i%2 == 0, "tags": []any{"edge", nil}}
 	}
+	config := strings.Repeat("endpoint \"Zürich\" {\n  enabled true\n}\n", 16384)
 	for _, fixture := range []struct {
 		name  string
 		value any
-	}{{"Fields", records}, {"Text", map[string]any{"config": strings.Repeat("endpoint \"Zürich\" {\n  enabled true\n}\n", 16384)}}} {
+	}{
+		{"Fields", records},
+		{"Text", map[string]any{"config": config}},
+	} {
 		for _, codec := range []struct {
 			name   string
 			encode func(any) ([]byte, error)

@@ -42,7 +42,7 @@ func TestCodec(t *testing.T) {
 	if out.String() != "([5B]x)#{})" {
 		t.Fatal(out.String())
 	}
-	for _, bad := range []string{"(", ")", "{", "[]", "[a b]", "[3B]ab", "[EOF]x", "[1E](", "([1E]))", "[2E]{x}", "[9999999999999999999999999B]", "\x10"} {
+	for _, bad := range []string{"(", ")", "{", "[]", "[a b]", "[3B]ab", "[EOF]x", "[1E](", "([1E]))", "[2E]{x}", "[9999999999999999999999999B]", "x]", "x}"} {
 		if _, err := sx.Parse([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
@@ -62,5 +62,24 @@ func TestCodec(t *testing.T) {
 	c := sx.NewCursor(nil)
 	if _, err := c.Next(); err != io.EOF {
 		t.Fatal(err)
+	}
+}
+
+func TestSymbols(t *testing.T) {
+	const binary = "\x00\x10\x7f\xff"
+	input := []byte("(hp 0042# comment\n" + binary + "{fox}a/b[3E]abcdef)")
+	doc, err := sx.Parse(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	children := doc[0].Children()
+	want := []string{"hp", "0042", binary, "fox", "a/b", "abc", "def"}
+	if len(children) != len(want) {
+		t.Fatalf("got %d children, want %d", len(children), len(want))
+	}
+	for i, child := range children {
+		if child.Kind() != sx.ElementKindChunk || string(child.Bytes()) != want[i] {
+			t.Errorf("child %d: got %v, want chunk %q", i, child, want[i])
+		}
 	}
 }

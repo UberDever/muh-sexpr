@@ -117,6 +117,16 @@ Example:
 {key1}
 ```
 
+#### 3.6 Symbol
+
+A symbol is a nonempty string written without delimiters. It may contain any
+byte permitted in a string except ASCII whitespace and the bytes `(`, `)`,
+`[`, `]`, `{`, `}`, and `#`. Consecutive permitted bytes form one symbol
+within the current sized element or document.
+
+A symbol decodes to a byte chunk containing its bytes. For example,
+`(hp 0042)` decodes to the same group as `({hp} {0042})`.
+
 ---
 
 ### 4. Whitespace and comments

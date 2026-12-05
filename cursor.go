@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+
+	"github.com/UberDever/muh-sexpr/internal/syntax"
 )
 
 // EventKind identifies a group boundary or a chunk.
@@ -36,7 +38,6 @@ type Cursor struct {
 
 // NewCursor traverses src without copying its payloads.
 func NewCursor(src []byte) *Cursor { return &Cursor{src: src, limit: len(src)} }
-func space(b byte) bool            { return b == ' ' || (b >= '\t' && b <= '\r') }
 func (c *Cursor) fail(offset int, msg string) error {
 	c.err = fmt.Errorf("muh-sexpr at byte %d: %s", offset, msg)
 	return c.err
@@ -68,7 +69,7 @@ func (c *Cursor) ready() error {
 			continue
 		}
 		b := c.src[c.pos]
-		if space(b) {
+		if syntax.Space(b) {
 			c.pos++
 			continue
 		}
@@ -111,7 +112,7 @@ func (c *Cursor) header() (kind byte, start, end int, err error) {
 	header := tail[:i]
 	numeric := i > 1 && (header[i-1] == 'B' || header[i-1] == 'E')
 	for j, b := range header {
-		if space(b) {
+		if syntax.Space(b) {
 			return 0, 0, 0, c.fail(c.pos+1+j, "whitespace in header")
 		}
 		if j < i-1 && (b < '0' || b > '9') {
@@ -211,7 +212,14 @@ func (c *Cursor) Next() (Event, error) {
 			c.pos = start + n + len(sentinel)
 			return c.chunk(start, start+n), nil
 		default:
-			return Event{}, c.fail(c.pos, "unexpected byte between elements")
+			start := c.pos
+			for c.pos < c.limit && syntax.SymbolByte(c.src[c.pos]) {
+				c.pos++
+			}
+			if c.pos == start {
+				return Event{}, c.fail(c.pos, "unexpected byte between elements")
+			}
+			return c.chunk(start, c.pos), nil
 		}
 	}
 }
