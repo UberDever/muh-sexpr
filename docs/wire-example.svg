@@ -1,24 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="840" height="184" viewBox="0 0 840 184" role="img" aria-labelledby="title desc">
-  <title id="title">A muh-sexpr group on the wire</title>
-  <desc id="desc">The group (name [3B]fox) contains a symbol, name, and a sized chunk. The length header says the next three bytes are the payload fox.</desc>
-  <rect width="840" height="184" rx="14" fill="#132c2c"/>
-  <g font-family="ui-monospace, 'DejaVu Sans Mono', monospace" text-anchor="middle">
-    <g font-size="56" font-weight="bold">
-      <text x="106" y="98" fill="#a2c2b9">(</text>
-      <text x="235" y="98" fill="#f3eddb">name</text>
-      <text x="427" y="98" fill="#f5ba70">[3B]</text>
-      <text x="570" y="98" fill="#94dfb6">fox</text>
-      <text x="664" y="98" fill="#a2c2b9">)</text>
-    </g>
-    <g fill="none" stroke-width="2">
-      <path d="M136 112v6h198v-6" stroke="#f3eddb"/>
-      <path d="M360 112v6h134v-6" stroke="#f5ba70"/>
-      <path d="M519 112v6h102v-6" stroke="#94dfb6"/>
-    </g>
-    <g font-size="16">
-      <text x="235" y="147" fill="#f3eddb">symbol</text>
-      <text x="427" y="147" fill="#f5ba70">byte count</text>
-      <text x="570" y="147" fill="#94dfb6">payload</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="226" viewBox="0 0 800 226" role="img" aria-labelledby="title description">
+  <title id="title">From wire bytes to a muh-sexpr tree</title>
+  <desc id="description">p(fox h[2B]42) decodes to a group tagged p with two children: the symbol fox and a chunk tagged h containing the bytes 42.</desc>
+
+  <rect x="1" y="1" width="798" height="224" rx="12" fill="#faf7ef" stroke="#cec8b6"/>
+  <path d="M398 22v182" stroke="#cec8b6"/>
+  <g font-family="system-ui, sans-serif" font-size="16" font-weight="600" fill="#514d43">
+    <text x="30" y="42">Wire bytes</text>
+    <text x="432" y="42">Decoded tree</text>
+  </g>
+
+  <g font-family="'DejaVu Sans Mono', monospace">
+    <text x="30" y="128" font-size="38" fill="#211e18" xml:space="preserve"><tspan fill="#984326">p</tspan>(fox <tspan fill="#984326">h</tspan><tspan fill="#186b65">[2B]</tspan>42)</text>
+    <g fill="#211e18" font-size="23">
+      <text x="432" y="87">group <tspan fill="#984326">p</tspan></text>
+      <text x="482" y="137">symbol  fox</text>
+      <text x="482" y="187">chunk <tspan fill="#984326">h</tspan>  42</text>
     </g>
   </g>
+  <path d="M444 99v78q0 3 3 3h22 M444 130h25" fill="none" stroke="#898474" stroke-width="2"/>
 </svg>

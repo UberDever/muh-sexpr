@@ -1,6 +1,6 @@
 # muh-sexpr
 
-![A group containing the symbol name and a three-byte payload, fox.](docs/wire-example.svg)
+![The wire p(fox h[2B]42) and its decoded tree: a group tagged p containing the symbol fox and a chunk tagged h with payload 42.](docs/wire-example.svg)
 
 ## The format
 
