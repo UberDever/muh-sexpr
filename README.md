@@ -1,6 +1,6 @@
 # muh-sexpr
 
-![A list containing pair, the three-byte chunk fox, and the nested list (red tail), alongside its tree.](docs/wire-example.svg)
+![A group tagged g containing pair, a three-byte fox chunk tagged c, and the nested list (red tail), alongside its tree.](docs/wire-example.svg)
 
 ## The format
 
