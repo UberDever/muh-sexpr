@@ -7,10 +7,10 @@ import (
 	"io"
 	"sort"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	sx "github.com/UberDever/muh-sexpr"
+	"github.com/UberDever/muh-sexpr/internal/syntax"
 )
 
 const maxDepth = 10000
@@ -18,34 +18,38 @@ const maxDepth = 10000
 // Marshal encodes nil, bool, string, json.Number, []any, and map[string]any.
 // Nil maps and slices encode as null. Object keys are sorted.
 func Marshal(v any) ([]byte, error) {
-	size, err := wireSize(v, 0)
+	size, err := wireSizeBound(v, 0)
 	if err != nil {
 		return nil, err
 	}
 	return appendValue(make([]byte, 0, size), v), nil
 }
 
-// Keep short fields readable and leave long payloads directly skippable.
-func braced(s string) bool {
-	return len(s) <= 64 && strings.IndexByte(s, '{') < 0 && strings.IndexByte(s, '}') < 0
+func shortSymbol(s string, key bool) bool {
+	if len(s) == 0 || len(s) > 64 || (!key && s[0] == ':') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !syntax.SymbolByte(s[i]) {
+			return false
+		}
+	}
+	return true
 }
 
-func chunkSize(s string, prefix bool) int {
-	size := len(s)
-	if prefix {
+func stringSize(s string, key bool) int {
+	size := len(s) + 1 // Allow one separator after the preceding field.
+	if shortSymbol(s, key) {
+		return size
+	}
+	size += 4 // One decimal digit plus the framing in [nB].
+	for n := len(s); n >= 10; n /= 10 {
 		size++
 	}
-	if braced(s) {
-		return size + 2
-	}
-	total := size + 4 // One decimal digit plus the framing in [nB].
-	for n := size; n >= 10; n /= 10 {
-		total++
-	}
-	return total
+	return size
 }
 
-func wireSize(v any, depth int) (int, error) {
+func wireSizeBound(v any, depth int) (int, error) {
 	if depth > maxDepth {
 		return 0, fmt.Errorf("muhjson: nesting exceeds %d", maxDepth)
 	}
@@ -58,19 +62,19 @@ func wireSize(v any, depth int) (int, error) {
 		if !utf8.ValidString(x) {
 			return 0, fmt.Errorf("muhjson: invalid UTF-8 string")
 		}
-		return chunkSize(x, true), nil
+		return stringSize(x, false), nil
 	case json.Number:
 		if !validNumber(string(x)) {
 			return 0, fmt.Errorf("muhjson: invalid number %q", x)
 		}
-		return chunkSize(string(x), false), nil
+		return len(x) + 2, nil
 	case []any:
 		if x == nil {
 			return 6, nil
 		}
-		size := 2
+		size := 4 // Optional separator, sigil, and parentheses.
 		for _, value := range x {
-			n, err := wireSize(value, depth+1)
+			n, err := wireSizeBound(value, depth+1)
 			if err != nil {
 				return 0, err
 			}
@@ -86,11 +90,11 @@ func wireSize(v any, depth int) (int, error) {
 			if !utf8.ValidString(key) {
 				return 0, fmt.Errorf("muhjson: invalid UTF-8 key")
 			}
-			n, err := wireSize(value, depth+1)
+			n, err := wireSizeBound(value, depth+1)
 			if err != nil {
 				return 0, err
 			}
-			size += chunkSize(key, false) + n
+			size += stringSize(key, true) + n
 		}
 		return size, nil
 	default:
@@ -98,25 +102,27 @@ func wireSize(v any, depth int) (int, error) {
 	}
 }
 
-func appendChunk(dst []byte, s string, prefix bool) []byte {
-	size := len(s)
-	if prefix {
-		size++
+// A separator prevents neighboring symbols from merging or a one-byte
+// symbol from becoming the sigil of the next framed element.
+func separate(dst []byte) []byte {
+	if len(dst) > 0 && syntax.SymbolByte(dst[len(dst)-1]) {
+		return append(dst, ' ')
 	}
-	if braced(s) {
-		dst = append(dst, '{')
-		if prefix {
-			dst = append(dst, ':')
-		}
-		dst = append(dst, s...)
-		return append(dst, '}')
+	return dst
+}
+
+func appendString(dst []byte, s string, key bool) []byte {
+	dst = separate(dst)
+	if !shortSymbol(s, key) {
+		dst = append(dst, '[')
+		dst = strconv.AppendInt(dst, int64(len(s)), 10)
+		dst = append(dst, 'B', ']')
 	}
-	dst = append(dst, '[')
-	dst = strconv.AppendInt(dst, int64(size), 10)
-	dst = append(dst, 'B', ']')
-	if prefix {
-		dst = append(dst, ':')
-	}
+	return append(dst, s...)
+}
+
+func appendScalar(dst []byte, s string) []byte {
+	dst = append(separate(dst), ':')
 	return append(dst, s...)
 }
 
@@ -128,30 +134,30 @@ func validNumber(s string) bool {
 	return (first == '-' || first >= '0' && first <= '9') && last >= '0' && last <= '9' && json.Valid([]byte(s))
 }
 
-// appendValue writes a value already validated by wireSize.
+// appendValue writes a value already validated by wireSizeBound.
 func appendValue(dst []byte, v any) []byte {
 	switch x := v.(type) {
 	case nil:
-		return append(dst, "{null}"...)
+		return appendScalar(dst, "null")
 	case bool:
-		return appendChunk(dst, strconv.FormatBool(x), false)
+		return appendScalar(dst, strconv.FormatBool(x))
 	case string:
-		return appendChunk(dst, x, true)
+		return appendString(dst, x, false)
 	case json.Number:
-		return appendChunk(dst, string(x), false)
+		return appendScalar(dst, string(x))
 	case []any:
 		if x == nil {
-			return append(dst, "{null}"...)
+			return appendScalar(dst, "null")
 		}
-		dst = append(dst, '(')
+		dst = append(separate(dst), 'a', '(')
 		for _, value := range x {
 			dst = appendValue(dst, value)
 		}
 	case map[string]any:
 		if x == nil {
-			return append(dst, "{null}"...)
+			return appendScalar(dst, "null")
 		}
-		dst = append(dst, "({}"...)
+		dst = append(separate(dst), 'o', '(')
 		var local [8]string
 		keys := local[:0]
 		if len(x) > len(local) {
@@ -162,7 +168,7 @@ func appendValue(dst []byte, v any) []byte {
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			dst = appendChunk(dst, key, false)
+			dst = appendString(dst, key, true)
 			dst = appendValue(dst, x[key])
 		}
 
@@ -197,12 +203,13 @@ func readValue(c *sx.Cursor, event sx.Event, depth int) (any, error) {
 	switch event.Kind {
 	case sx.Chunk:
 		p := event.Bytes
-		if len(p) > 0 && p[0] == ':' {
-			if !utf8.Valid(p[1:]) {
+		if !event.IsSymbol || len(p) == 0 || p[0] != ':' {
+			if !utf8.Valid(p) {
 				return nil, fmt.Errorf("muhjson: invalid UTF-8 string")
 			}
-			return string(p[1:]), nil
+			return string(p), nil
 		}
+		p = p[1:]
 		switch string(p) {
 		case "true":
 			return true, nil
@@ -218,32 +225,16 @@ func readValue(c *sx.Cursor, event sx.Event, depth int) (any, error) {
 	case sx.EndGroup:
 		return nil, fmt.Errorf("muhjson: missing value")
 	}
+	switch event.Sigil {
+	case 'o':
+		return readObject(c, depth)
+	case 'a':
+	default:
+		return nil, fmt.Errorf("muhjson: unknown group sigil %q", event.Sigil)
+	}
 	event, err := c.Next()
 	if err != nil {
 		return nil, err
-	}
-	if event.Kind == sx.Chunk && len(event.Bytes) == 0 {
-		object := make(map[string]any)
-		for {
-			key, err := c.Next()
-			if err != nil {
-				return nil, err
-			}
-			if key.Kind == sx.EndGroup {
-				return object, nil
-			}
-			if key.Kind != sx.Chunk || !utf8.Valid(key.Bytes) {
-				return nil, fmt.Errorf("muhjson: expected UTF-8 key")
-			}
-			value, err := c.Next()
-			if err != nil {
-				return nil, err
-			}
-			object[string(key.Bytes)], err = readValue(c, value, depth+1)
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
 	array := []any{}
 	for event.Kind != sx.EndGroup {
@@ -258,4 +249,28 @@ func readValue(c *sx.Cursor, event sx.Event, depth int) (any, error) {
 		}
 	}
 	return array, nil
+}
+
+func readObject(c *sx.Cursor, depth int) (any, error) {
+	object := make(map[string]any)
+	for {
+		key, err := c.Next()
+		if err != nil {
+			return nil, err
+		}
+		if key.Kind == sx.EndGroup {
+			return object, nil
+		}
+		if key.Kind != sx.Chunk || !utf8.Valid(key.Bytes) {
+			return nil, fmt.Errorf("muhjson: expected UTF-8 key")
+		}
+		value, err := c.Next()
+		if err != nil {
+			return nil, err
+		}
+		object[string(key.Bytes)], err = readValue(c, value, depth+1)
+		if err != nil {
+			return nil, err
+		}
+	}
 }

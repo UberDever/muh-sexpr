@@ -8,12 +8,12 @@ import (
 )
 
 func TestSizedElement(t *testing.T) {
-	for _, src := range []string{"[0E]", "[3E] #x", "[6E]{a}{b}", "[8E][2E]()()", "[6E][2E]{x}", "([1E]))"} {
+	for _, src := range []string{"[0E]", "[3E] #x", "[3E]a b", "[8E][2E]()()", "[6E][2E][1B]x", "([1E]))"} {
 		if _, err := sx.Parse([]byte(src)); err == nil {
 			t.Errorf("accepted %q", src)
 		}
 	}
-	for _, src := range []string{"[2E]()", "[4E][0B]", "[10E][6B]Hello!", "[6E][2E]()", "[11E] #x\n({a})  "} {
+	for _, src := range []string{"[2E]()", "[4E][0B]", "[10E][6B]Hello!", "[6E][2E]()", "[9E] #x\n(a)  "} {
 		doc, err := sx.Parse([]byte(src))
 		if err != nil || len(doc) != 1 {
 			t.Errorf("%q: %#v %v", src, doc, err)
@@ -24,7 +24,7 @@ func TestSizedElement(t *testing.T) {
 func TestSkipSized(t *testing.T) {
 	// Skipping trusts the contents, stops at the next sibling, and leaves
 	// ordinary elements available to Next.
-	c := sx.NewCursor([]byte("# comment\n[3E]!!![1B]x"))
+	c := sx.NewCursor([]byte("# comment\n[3E]]]}[1B]x"))
 	for _, want := range []bool{true, false} {
 		if got, err := c.SkipSized(); err != nil || got != want {
 			t.Fatalf("SkipSized() = %v, %v; want %v", got, err, want)
@@ -45,7 +45,7 @@ func TestSkipSized(t *testing.T) {
 }
 
 func TestSkipInsideSizedGroup(t *testing.T) {
-	c := sx.NewCursor([]byte("[10E]([2E]()){}"))
+	c := sx.NewCursor([]byte("[10E]([2E]())()"))
 	if ev, err := c.Next(); err != nil || ev.Kind != sx.BeginGroup {
 		t.Fatal(ev, err)
 	}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+
+	"github.com/UberDever/muh-sexpr/internal/syntax"
 )
 
 // EventKind identifies a group boundary or a chunk.
@@ -17,9 +19,13 @@ const (
 )
 
 // Event is one cursor step. Bytes holds the borrowed payload for a Chunk.
+// Sigil is the optional tag on a BeginGroup or Chunk. It is zero on untagged
+// elements and EndGroup events. IsSymbol reports whether a Chunk used symbol spelling.
 type Event struct {
-	Kind  EventKind
-	Bytes []byte
+	Kind     EventKind
+	Sigil    byte
+	IsSymbol bool
+	Bytes    []byte
 }
 type boundary struct {
 	limit, depth int
@@ -36,12 +42,14 @@ type Cursor struct {
 
 // NewCursor traverses src without copying its payloads.
 func NewCursor(src []byte) *Cursor { return &Cursor{src: src, limit: len(src)} }
-func space(b byte) bool            { return b == ' ' || (b >= '\t' && b <= '\r') }
+
 func (c *Cursor) fail(offset int, msg string) error {
 	c.err = fmt.Errorf("muh-sexpr at byte %d: %s", offset, msg)
 	return c.err
 }
-func (c *Cursor) chunk(start, end int) Event { return Event{Chunk, c.src[start:end:end]} }
+func (c *Cursor) chunk(start, end int, sigil byte) Event {
+	return Event{Kind: Chunk, Sigil: sigil, Bytes: c.src[start:end:end]}
+}
 
 // ready skips inter-element trivia and checks completed sized spans.
 func (c *Cursor) ready() error {
@@ -68,7 +76,7 @@ func (c *Cursor) ready() error {
 			continue
 		}
 		b := c.src[c.pos]
-		if space(b) {
+		if syntax.Space(b) {
 			c.pos++
 			continue
 		}
@@ -99,26 +107,26 @@ func (c *Cursor) markElement() {
 
 // header examines a bracket header without advancing the cursor. For B and E
 // it also checks the declared length against the enclosing span.
-func (c *Cursor) header() (kind byte, start, end int, err error) {
-	tail := c.src[c.pos+1 : c.limit]
+func (c *Cursor) header(pos int) (kind byte, start, end int, err error) {
+	tail := c.src[pos+1 : c.limit]
 	i := bytes.IndexByte(tail, ']')
 	if i < 0 {
 		return 0, 0, 0, c.fail(c.limit, "unclosed header")
 	}
 	if i == 0 {
-		return 0, 0, 0, c.fail(c.pos+1, "empty header")
+		return 0, 0, 0, c.fail(pos+1, "empty header")
 	}
 	header := tail[:i]
 	numeric := i > 1 && (header[i-1] == 'B' || header[i-1] == 'E')
 	for j, b := range header {
-		if space(b) {
-			return 0, 0, 0, c.fail(c.pos+1+j, "whitespace in header")
+		if syntax.Space(b) {
+			return 0, 0, 0, c.fail(pos+1+j, "whitespace in header")
 		}
 		if j < i-1 && (b < '0' || b > '9') {
 			numeric = false
 		}
 	}
-	start = c.pos + i + 2
+	start = pos + i + 2
 	if !numeric {
 		return 0, start, 0, nil
 	}
@@ -139,10 +147,14 @@ func (c *Cursor) SkipSized() (bool, error) {
 	if err := c.ready(); err != nil {
 		return false, err
 	}
-	if c.src[c.pos] != '[' {
-		return false, nil
+	pos := c.pos
+	if c.src[pos] != '[' {
+		if !syntax.SigilByte(c.src[pos]) || c.limit-pos < 2 || c.src[pos+1] != '[' {
+			return false, nil
+		}
+		pos++
 	}
-	kind, _, end, err := c.header()
+	kind, _, end, err := c.header(pos)
 	if err != nil || kind != 'E' {
 		return false, err
 	}
@@ -153,16 +165,18 @@ func (c *Cursor) SkipSized() (bool, error) {
 
 // Next enters sized elements transparently and returns io.EOF at document end.
 func (c *Cursor) Next() (Event, error) {
+	var sigil byte
 	for {
 		if err := c.ready(); err != nil {
 			return Event{}, err
 		}
 		c.markElement()
-		switch c.src[c.pos] {
+	dispatch:
+		switch b := c.src[c.pos]; b {
 		case '(':
 			c.pos++
 			c.depth++
-			return Event{Kind: BeginGroup}, nil
+			return Event{Kind: BeginGroup, Sigil: sigil}, nil
 		case ')':
 			if c.depth == 0 || (len(c.bounds) > 0 && c.depth == c.bounds[len(c.bounds)-1].depth) {
 				return Event{}, c.fail(c.pos, "unexpected closing parenthesis")
@@ -170,33 +184,15 @@ func (c *Cursor) Next() (Event, error) {
 			c.pos++
 			c.depth--
 			return Event{Kind: EndGroup}, nil
-		case '{':
-			c.pos++
-			start := c.pos
-			depth := 1
-			for c.pos < c.limit {
-				b := c.src[c.pos]
-				c.pos++
-				switch b {
-				case '{':
-					depth++
-				case '}':
-					depth--
-					if depth == 0 {
-						return c.chunk(start, c.pos-1), nil
-					}
-				}
-			}
-			return Event{}, c.fail(c.limit, "unclosed brace")
 		case '[':
-			kind, start, end, err := c.header()
+			kind, start, end, err := c.header(c.pos)
 			if err != nil {
 				return Event{}, err
 			}
 			switch kind {
 			case 'B':
 				c.pos = end
-				return c.chunk(start, end), nil
+				return c.chunk(start, end, sigil), nil
 			case 'E':
 				c.bounds = append(c.bounds, boundary{limit: c.limit, depth: c.depth})
 				c.pos = start
@@ -209,9 +205,30 @@ func (c *Cursor) Next() (Event, error) {
 				return Event{}, c.fail(c.limit, "missing closing sentinel")
 			}
 			c.pos = start + n + len(sentinel)
-			return c.chunk(start, start+n), nil
+			return c.chunk(start, start+n, sigil), nil
 		default:
-			return Event{}, c.fail(c.pos, "unexpected byte between elements")
+			if syntax.SigilByte(b) && c.limit-c.pos >= 2 {
+				switch c.src[c.pos+1] {
+				case '(', '[':
+					if sigil != 0 {
+						return Event{}, c.fail(c.pos, "multiple sigils on one element")
+					}
+					sigil = b
+					c.pos++
+					goto dispatch
+				}
+			}
+			if sigil != 0 {
+				return Event{}, c.fail(c.pos, "expected a group or chunk after sigil")
+			}
+			start := c.pos
+			for c.pos < c.limit && syntax.SymbolByte(c.src[c.pos]) {
+				c.pos++
+			}
+			if c.pos == start {
+				return Event{}, c.fail(c.pos, "unexpected byte between elements")
+			}
+			return Event{Kind: Chunk, IsSymbol: true, Bytes: c.src[start:c.pos:c.pos]}, nil
 		}
 	}
 }

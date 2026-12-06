@@ -11,9 +11,8 @@ import (
 func Example() {
 	var buf bytes.Buffer
 	enc := muhsexpr.NewEncoder(&buf)
-	enc.BeginGroup()
-	enc.Chunk([]byte("count"))
-	enc.Chunk([]byte("42"))
+	enc.BeginGroupWithSigil('r')
+	enc.ChunkWithSigil('n', []byte("42"))
 	enc.EndGroup()
 	if err := enc.Finish(); err != nil {
 		panic(err)
@@ -28,11 +27,14 @@ func Example() {
 		if err != nil {
 			panic(err)
 		}
-		if event.Kind == muhsexpr.Chunk {
-			fmt.Println(string(event.Bytes))
+		switch event.Kind {
+		case muhsexpr.BeginGroup:
+			fmt.Printf("group %c\n", event.Sigil)
+		case muhsexpr.Chunk:
+			fmt.Printf("chunk %c = %s\n", event.Sigil, event.Bytes)
 		}
 	}
 	// Output:
-	// count
-	// 42
+	// group r
+	// chunk n = 42
 }
