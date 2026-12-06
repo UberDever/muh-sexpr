@@ -3,7 +3,7 @@ package syntax
 func Space(b byte) bool { return b == ' ' || (b >= '\t' && b <= '\r') }
 func SymbolByte(b byte) bool {
 	switch b {
-	case '(', ')', '[', ']', '{', '}', '#':
+	case '(', ')', '[', ']', '#':
 		return false
 	default:
 		return !Space(b)
@@ -12,5 +12,5 @@ func SymbolByte(b byte) bool {
 
 // SigilByte reports whether b can prefix the encoding of a group or chunk.
 func SigilByte(b byte) bool {
-	return b >= '!' && b <= '~' && SymbolByte(b)
+	return b >= '!' && b <= '~' && b != '{' && b != '}' && SymbolByte(b)
 }

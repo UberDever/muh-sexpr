@@ -11,7 +11,7 @@ import (
 )
 
 func TestCodec(t *testing.T) {
-	input := []byte("# lead\r\n([6E]{a{b}} [5B]x)#{} [9x]END9x) {}")
+	input := []byte("# lead\r\n([8E][4B]a{b} [5B]x)#{} [9x]END9x) [0B]")
 	doc, err := sx.Parse(input)
 	if err != nil {
 		t.Fatal(err)
@@ -42,12 +42,12 @@ func TestCodec(t *testing.T) {
 	if out.String() != "([5B]x)#{})" {
 		t.Fatal(out.String())
 	}
-	for _, bad := range []string{"(", ")", "{", "[]", "[a b]", "[3B]ab", "[EOF]x", "[1E](", "([1E]))", "[2E]{x}", "[9999999999999999999999999B]", "x]", "x}"} {
+	for _, bad := range []string{"(", ")", "[]", "[a b]", "[3B]ab", "[EOF]x", "[1E](", "([1E]))", "[2E][1B]x", "[9999999999999999999999999B]", "x]"} {
 		if _, err := sx.Parse([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	for _, sentinel := range []string{"終", "\xff"} {
+	for _, sentinel := range []string{"9", "9EB", "12xE", "50b", "5B!", "終", "\xff"} {
 		doc, err := sx.Parse([]byte("[" + sentinel + "]data" + sentinel))
 		if err != nil || len(doc) != 1 || string(doc[0].Bytes()) != "data" {
 			t.Fatalf("sentinel %q: doc=%v err=%v", sentinel, doc, err)
@@ -73,13 +73,31 @@ func TestSymbols(t *testing.T) {
 		t.Fatal(err)
 	}
 	children := doc[0].Children()
-	want := []string{"hp", "0042", binary, "fox", "a/b", "abc", "def"}
+	want := []string{"hp", "0042", binary + "{fox}a/b", "abc", "def"}
 	if len(children) != len(want) {
 		t.Fatalf("got %d children, want %d", len(children), len(want))
 	}
 	for i, child := range children {
-		if child.Kind() != sx.ElementKindChunk || string(child.Bytes()) != want[i] {
+		if child.Kind() != sx.ElementKindChunk || !child.IsSymbol() || string(child.Bytes()) != want[i] {
 			t.Errorf("child %d: got %v, want chunk %q", i, child, want[i])
+		}
+	}
+}
+
+func TestChunkSpelling(t *testing.T) {
+	// All children have the same bytes. Only the bare symbol retains
+	// IsSymbol, including through nested sized elements.
+	const src = "g([6E][2E]{}[6E][2B]{}[7E]k[X]{}X)"
+	doc, err := sx.Unmarshal(strings.NewReader(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.IsSymbol() || len(doc.Children()) != 3 {
+		t.Fatalf("group = %+v", doc)
+	}
+	for i, child := range doc.Children() {
+		if string(child.Bytes()) != "{}" || child.IsSymbol() != (i == 0) {
+			t.Errorf("child %d = %+v", i, child)
 		}
 	}
 }

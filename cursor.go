@@ -20,11 +20,12 @@ const (
 
 // Event is one cursor step. Bytes holds the borrowed payload for a Chunk.
 // Sigil is the optional tag on a BeginGroup or Chunk. It is zero on untagged
-// elements and EndGroup events.
+// elements and EndGroup events. IsSymbol reports whether a Chunk used symbol spelling.
 type Event struct {
-	Kind  EventKind
-	Sigil byte
-	Bytes []byte
+	Kind     EventKind
+	Sigil    byte
+	IsSymbol bool
+	Bytes    []byte
 }
 type boundary struct {
 	limit, depth int
@@ -36,18 +37,11 @@ type Cursor struct {
 	src               []byte
 	pos, limit, depth int
 	bounds            []boundary
-	withoutSigils     bool
 	err               error
 }
 
 // NewCursor traverses src without copying its payloads.
 func NewCursor(src []byte) *Cursor { return &Cursor{src: src, limit: len(src)} }
-
-// NewCursorWithoutSigils reads documents written before sigils were introduced.
-// For example, k{} yields the symbol k followed by an empty chunk.
-func NewCursorWithoutSigils(src []byte) *Cursor {
-	return &Cursor{src: src, limit: len(src), withoutSigils: true}
-}
 
 func (c *Cursor) fail(offset int, msg string) error {
 	c.err = fmt.Errorf("muh-sexpr at byte %d: %s", offset, msg)
@@ -59,9 +53,9 @@ func (c *Cursor) chunk(start, end int, sigil byte) Event {
 
 // sigilAtStart only looks ahead within the current sized span.
 func (c *Cursor) sigilAtStart() byte {
-	if !c.withoutSigils && c.limit-c.pos >= 2 {
+	if c.limit-c.pos >= 2 {
 		switch c.src[c.pos+1] {
-		case '(', '{', '[':
+		case '(', '[':
 			if b := c.src[c.pos]; syntax.SigilByte(b) {
 				return b
 			}
@@ -209,24 +203,6 @@ func (c *Cursor) Next() (Event, error) {
 			c.pos++
 			c.depth--
 			return Event{Kind: EndGroup}, nil
-		case '{':
-			c.pos++
-			start := c.pos
-			depth := 1
-			for c.pos < c.limit {
-				b := c.src[c.pos]
-				c.pos++
-				switch b {
-				case '{':
-					depth++
-				case '}':
-					depth--
-					if depth == 0 {
-						return c.chunk(start, c.pos-1, sigil), nil
-					}
-				}
-			}
-			return Event{}, c.fail(c.limit, "unclosed brace")
 		case '[':
 			kind, start, end, err := c.header(c.pos)
 			if err != nil {
@@ -260,7 +236,7 @@ func (c *Cursor) Next() (Event, error) {
 			if c.pos == start {
 				return Event{}, c.fail(c.pos, "unexpected byte between elements")
 			}
-			return c.chunk(start, c.pos, 0), nil
+			return Event{Kind: Chunk, IsSymbol: true, Bytes: c.src[start:c.pos:c.pos]}, nil
 		}
 	}
 }

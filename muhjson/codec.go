@@ -7,7 +7,6 @@ import (
 	"io"
 	"sort"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	sx "github.com/UberDever/muh-sexpr"
@@ -26,13 +25,8 @@ func Marshal(v any) ([]byte, error) {
 	return appendValue(make([]byte, 0, size), v), nil
 }
 
-// Keep short fields readable and leave long payloads directly skippable.
-func braced(s string) bool {
-	return len(s) <= 64 && strings.IndexByte(s, '{') < 0 && strings.IndexByte(s, '}') < 0
-}
-
-func shortSymbol(s string, prefix bool) bool {
-	if len(s) > 64 || (s == "" && !prefix) {
+func shortSymbol(s string, key bool) bool {
+	if len(s) == 0 || len(s) > 64 || (!key && s[0] == ':') {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -43,22 +37,16 @@ func shortSymbol(s string, prefix bool) bool {
 	return true
 }
 
-func chunkSize(s string, stringValue bool) int {
+func stringSize(s string, key bool) int {
 	size := len(s) + 1 // Allow one separator after the preceding field.
-	if stringValue {
-		size++ // The colon in a symbol or the s sigil on a framed string.
-	}
-	if shortSymbol(s, stringValue) {
+	if shortSymbol(s, key) {
 		return size
 	}
-	if braced(s) {
-		return size + 2
-	}
-	total := size + 4 // One decimal digit plus the framing in [nB].
+	size += 4 // One decimal digit plus the framing in [nB].
 	for n := len(s); n >= 10; n /= 10 {
-		total++
+		size++
 	}
-	return total
+	return size
 }
 
 func wireSizeBound(v any, depth int) (int, error) {
@@ -67,22 +55,22 @@ func wireSizeBound(v any, depth int) (int, error) {
 	}
 	switch x := v.(type) {
 	case nil:
-		return 5, nil
+		return 6, nil
 	case bool:
-		return len(strconv.FormatBool(x)) + 1, nil
+		return len(strconv.FormatBool(x)) + 2, nil
 	case string:
 		if !utf8.ValidString(x) {
 			return 0, fmt.Errorf("muhjson: invalid UTF-8 string")
 		}
-		return chunkSize(x, true), nil
+		return stringSize(x, false), nil
 	case json.Number:
 		if !validNumber(string(x)) {
 			return 0, fmt.Errorf("muhjson: invalid number %q", x)
 		}
-		return chunkSize(string(x), false), nil
+		return len(x) + 2, nil
 	case []any:
 		if x == nil {
-			return 5, nil
+			return 6, nil
 		}
 		size := 4 // Optional separator, sigil, and parentheses.
 		for _, value := range x {
@@ -95,7 +83,7 @@ func wireSizeBound(v any, depth int) (int, error) {
 		return size, nil
 	case map[string]any:
 		if x == nil {
-			return 5, nil
+			return 6, nil
 		}
 		size := 4
 		for key, value := range x {
@@ -106,7 +94,7 @@ func wireSizeBound(v any, depth int) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			size += chunkSize(key, false) + n
+			size += stringSize(key, true) + n
 		}
 		return size, nil
 	default:
@@ -123,25 +111,18 @@ func separate(dst []byte) []byte {
 	return dst
 }
 
-func appendChunk(dst []byte, s string, stringValue bool) []byte {
+func appendString(dst []byte, s string, key bool) []byte {
 	dst = separate(dst)
-	if shortSymbol(s, stringValue) {
-		if stringValue {
-			dst = append(dst, ':')
-		}
-		return append(dst, s...)
+	if !shortSymbol(s, key) {
+		dst = append(dst, '[')
+		dst = strconv.AppendInt(dst, int64(len(s)), 10)
+		dst = append(dst, 'B', ']')
 	}
-	if stringValue {
-		dst = append(dst, 's')
-	}
-	if braced(s) {
-		dst = append(dst, '{')
-		dst = append(dst, s...)
-		return append(dst, '}')
-	}
-	dst = append(dst, '[')
-	dst = strconv.AppendInt(dst, int64(len(s)), 10)
-	dst = append(dst, 'B', ']')
+	return append(dst, s...)
+}
+
+func appendScalar(dst []byte, s string) []byte {
+	dst = append(separate(dst), ':')
 	return append(dst, s...)
 }
 
@@ -157,16 +138,16 @@ func validNumber(s string) bool {
 func appendValue(dst []byte, v any) []byte {
 	switch x := v.(type) {
 	case nil:
-		return appendChunk(dst, "null", false)
+		return appendScalar(dst, "null")
 	case bool:
-		return appendChunk(dst, strconv.FormatBool(x), false)
+		return appendScalar(dst, strconv.FormatBool(x))
 	case string:
-		return appendChunk(dst, x, true)
+		return appendString(dst, x, false)
 	case json.Number:
-		return appendChunk(dst, string(x), false)
+		return appendScalar(dst, string(x))
 	case []any:
 		if x == nil {
-			return appendChunk(dst, "null", false)
+			return appendScalar(dst, "null")
 		}
 		dst = append(separate(dst), 'a', '(')
 		for _, value := range x {
@@ -174,7 +155,7 @@ func appendValue(dst []byte, v any) []byte {
 		}
 	case map[string]any:
 		if x == nil {
-			return appendChunk(dst, "null", false)
+			return appendScalar(dst, "null")
 		}
 		dst = append(separate(dst), 'o', '(')
 		var local [8]string
@@ -187,7 +168,7 @@ func appendValue(dst []byte, v any) []byte {
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			dst = appendChunk(dst, key, false)
+			dst = appendString(dst, key, true)
 			dst = appendValue(dst, x[key])
 		}
 
@@ -201,15 +182,6 @@ func Unmarshal(data []byte) (any, error) {
 	event, err := c.Next()
 	if err != nil {
 		return nil, err
-	}
-	// Earlier encoders emitted untagged containers. In those documents a
-	// one-byte symbol could touch the next opener, e.g. (1()).
-	if event.Kind == sx.BeginGroup && event.Sigil == 0 {
-		c = sx.NewCursorWithoutSigils(data)
-		event, err = c.Next()
-		if err != nil {
-			return nil, err
-		}
 	}
 	value, err := readValue(c, event, 0)
 	if err != nil {
@@ -231,18 +203,13 @@ func readValue(c *sx.Cursor, event sx.Event, depth int) (any, error) {
 	switch event.Kind {
 	case sx.Chunk:
 		p := event.Bytes
-		if event.Sigil != 0 && event.Sigil != 's' {
-			return nil, fmt.Errorf("muhjson: unknown chunk sigil %q", event.Sigil)
-		}
-		if event.Sigil == 's' || (len(p) > 0 && p[0] == ':') {
-			if event.Sigil == 0 {
-				p = p[1:]
-			}
+		if !event.IsSymbol || len(p) == 0 || p[0] != ':' {
 			if !utf8.Valid(p) {
 				return nil, fmt.Errorf("muhjson: invalid UTF-8 string")
 			}
 			return string(p), nil
 		}
+		p = p[1:]
 		switch string(p) {
 		case "true":
 			return true, nil
@@ -258,22 +225,17 @@ func readValue(c *sx.Cursor, event sx.Event, depth int) (any, error) {
 	case sx.EndGroup:
 		return nil, fmt.Errorf("muhjson: missing value")
 	}
-	groupSigil := event.Sigil
-	switch groupSigil {
+	switch event.Sigil {
 	case 'o':
 		return readObject(c, depth)
-	case 'a', 0:
+	case 'a':
 	default:
-		return nil, fmt.Errorf("muhjson: unknown group sigil %q", groupSigil)
+		return nil, fmt.Errorf("muhjson: unknown group sigil %q", event.Sigil)
 	}
 	event, err := c.Next()
 	if err != nil {
 		return nil, err
 	}
-	if groupSigil == 0 && event.Kind == sx.Chunk && event.Sigil == 0 && len(event.Bytes) == 0 {
-		return readObject(c, depth)
-	}
-
 	array := []any{}
 	for event.Kind != sx.EndGroup {
 		value, err := readValue(c, event, depth+1)
@@ -299,7 +261,7 @@ func readObject(c *sx.Cursor, depth int) (any, error) {
 		if key.Kind == sx.EndGroup {
 			return object, nil
 		}
-		if key.Kind != sx.Chunk || key.Sigil != 0 || !utf8.Valid(key.Bytes) {
+		if key.Kind != sx.Chunk || !utf8.Valid(key.Bytes) {
 			return nil, fmt.Errorf("muhjson: expected UTF-8 key")
 		}
 		value, err := c.Next()

@@ -25,7 +25,7 @@ func TestEncodeSigils(t *testing.T) {
 }
 
 func TestEncoderRejectsInvalidSigil(t *testing.T) {
-	for _, sigil := range []byte{' ', '#', ')', '[', 0x7f, 0xff} {
+	for _, sigil := range []byte{' ', '#', ')', '[', '{', '}', 0x7f, 0xff} {
 		var out bytes.Buffer
 		for _, group := range []bool{false, true} {
 			enc := sx.NewEncoder(&out)

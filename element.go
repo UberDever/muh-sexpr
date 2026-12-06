@@ -17,6 +17,7 @@ const (
 type Element struct {
 	kind     ElementKind
 	sigil    byte
+	symbol   bool
 	children []Element
 	data     []byte
 }
@@ -26,6 +27,9 @@ func (e Element) Kind() ElementKind { return e.kind }
 
 // Sigil reports the element's one-byte tag, or zero when absent.
 func (e Element) Sigil() byte { return e.sigil }
+
+// IsSymbol reports whether the chunk was written as a symbol.
+func (e Element) IsSymbol() bool { return e.symbol }
 
 // Children returns the elements inside a group, in order.
 func (e Element) Children() []Element { return e.children }
@@ -54,7 +58,7 @@ func Parse(src []byte) ([]Element, error) {
 		case EndGroup:
 			lists = lists[:len(lists)-1]
 		case Chunk:
-			*list = append(*list, Element{kind: ElementKindChunk, sigil: ev.Sigil, data: ev.Bytes})
+			*list = append(*list, Element{kind: ElementKindChunk, sigil: ev.Sigil, symbol: ev.IsSymbol, data: ev.Bytes})
 		}
 	}
 }

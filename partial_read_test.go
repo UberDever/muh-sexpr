@@ -88,7 +88,7 @@ func BenchmarkPartialRead(b *testing.B) {
 		fixtures := []fixture{
 			{"JSON", jsonData, readJSONTarget},
 			{"Sized", fmt.Appendf(nil, "r(p([%dB]%s)t(checkpoint))", size, payload), readTarget},
-			{"Braced", fmt.Appendf(nil, "r(p({%s})t(checkpoint))", payload), readTarget},
+			{"Sentinel", fmt.Appendf(nil, `r(p(["]%s")t(checkpoint))`, payload), readTarget},
 		}
 		if size > 0 {
 			fixtures = append(fixtures, fixture{"Symbol", fmt.Appendf(nil, "r(p(%s)t(checkpoint))", payload), readTarget})

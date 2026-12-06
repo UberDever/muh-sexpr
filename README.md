@@ -1,6 +1,6 @@
 # muh-sexpr
 
-![A group containing the short chunk name and a three-byte payload, fox.](docs/wire-example.svg)
+![A group containing the symbol name and a three-byte payload, fox.](docs/wire-example.svg)
 
 ## The format
 
@@ -9,20 +9,21 @@ A document is a sequence of groups and byte chunks. Here’s a player record:
 ```text
 p(
   n[3B]fox
-  h[4E]{42}
+  h[6E][2B]42
   t[END]Found a key.
 Try the north door.END)
 ```
 
 The sigil `p` tags the player group. Its children are chunks tagged `n` (name),
 `h` (health), and `t` (note). The name has a three-byte payload. The note ends
-at the first matching `END` and includes the newline. In `h[4E]{42}`, the four
-bytes inside the sized element encode the chunk `{42}`. Call `Next()` to read
+at the first matching `END` and includes the newline. In `h[6E][2B]42`, the six
+bytes inside the sized element encode the chunk `[2B]42`. Call `Next()` to read
 it with sigil `h`, or `SkipSized()` to skip the span.
 
 ## Go library
 
-Install with `go get github.com/UberDever/muh-sexpr@v0.1.0`.
+This checkout implements the revised wire format. In particular, `{fox}` now
+decodes as the five literal bytes of a symbol. Use `[0B]` for an empty chunk.
 
 muh-sexpr is a Go library for applications that own their data format. One
 parser handles readable fields, verbatim multiline text, and raw binary. A
@@ -44,9 +45,8 @@ You can use it for:
 
 Read the tag from `Event.Sigil` on a `BeginGroup` or `Chunk`, or from
 `Element.Sigil()` in the tree. Zero means untagged. Use `BeginGroupWithSigil`
-and `ChunkWithSigil` to write tagged data. For documents written with the
-earlier symbol grammar, `NewCursorWithoutSigils` preserves the old reading
-of adjacent elements such as `k{}`.
+and `ChunkWithSigil` to write tagged data. Use `Event.IsSymbol` or `Element.IsSymbol()` to tell a
+bare symbol from a framed chunk with the same bytes.
 
 Both read APIs borrow chunk bytes from the input. Use `bytes.Clone` to keep a
 small field independently. For many small writes, supply a `bufio.Writer`,
@@ -56,19 +56,19 @@ check `Encoder.Finish()`, then flush.
 
 ## Performance
 
-- **Full save.** The campaign took 271 ms to save as raw muh-sexpr (384.3 MiB),
-  814 ms as streaming JSON (512.4 MiB), and 980 ms with the base64 muh-sexpr
+- **Full save.** The campaign took 251 ms to save as raw muh-sexpr (384.3 MiB),
+  786 ms as streaming JSON (512.4 MiB), and 914 ms with the base64 muh-sexpr
   layout (512.6 MiB). Both muh-sexpr layouts identify records by their group sigils.
   Each timed save includes file sync, atomic replacement, and directory sync.
   [Save benchmark](integration/save_test.go)
 - **Partial read.** With an 8 MiB ASCII field before the requested string,
-  a sized chunk took 191 ns, a braced chunk 9.78 ms, a symbol 16.13 ms, and
-  JSON 13.19 ms. The sized header lets the reader skip the field by length.
+  a sized chunk took 236 ns, a quote-sentinel chunk 0.47 ms, a symbol 16.81 ms,
+  and JSON 14.47 ms. The sized header lets the reader skip the field by length.
   Each reader consumed the whole in-memory record and retained only the target.
   [Read benchmark](partial_read_test.go)
 - **Generic JSON values.** For 1,024 small records, `muhjson.Marshal` used
-  60,845 bytes, encoded in 0.78 ms, and decoded in 1.22 ms. Go's
-  `encoding/json` used 70,059 bytes, encoded in 0.99 ms, and decoded in 2.94 ms.
+  61,869 bytes, encoded in 0.69 ms, and decoded in 1.30 ms. Go's
+  `encoding/json` used 70,059 bytes, encoded in 0.95 ms, and decoded in 3.13 ms.
   [Type mapping](docs/muh-json.md) · [Codec benchmark](muhjson/benchmark_test.go)
 
 Times are medians of three Linux/amd64 runs with Go 1.27.4 on an Intel Xeon Platinum 8573C. Reproduce them with
