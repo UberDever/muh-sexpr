@@ -25,3 +25,25 @@ A group or framed chunk may carry one sigil, inside or outside its sized wrapper
 
 **Whitespace and comments.** Between elements, skip space and bytes `0x09`–`0x0D`.
 A `#` there starts a comment through LF or the end of the span.
+
+## Examples
+
+**Route configuration.** The path is one symbol. The reply includes its newline, parentheses, and literal `#`.
+
+```text
+r(
+  path /well/{id}
+  methods (GET HEAD)
+  reply [END]Water level: low.
+Check gauge #2 (north wall).END
+) # end of route
+```
+
+**Sensor log.** Each sized span holds one record tagged `r`. The first sample is the three bytes `)#]`; the second is empty. The second span counts the sigil inside it.
+
+```text
+l(
+  r[15E](17 [3B])#] ok)
+  [18E]r(18 [0B] offline)
+)
+```
