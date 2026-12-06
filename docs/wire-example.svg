@@ -1,26 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="266" viewBox="0 0 800 266" role="img" aria-labelledby="title description">
-  <title id="title">A player record on the wire and in the tree</title>
-  <desc id="description">Group p contains a name chunk n with the bytes Red Fox, an inventory group i containing the symbols key and torch, and a chunk b containing the three literal bytes )#].</desc>
-  <rect x="1" y="1" width="798" height="264" rx="12" fill="#faf7ef" stroke="#cec8b6"/>
-  <path d="M398 22v222" stroke="#cec8b6"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="230" viewBox="0 0 720 230" role="img" aria-labelledby="title desc">
+  <title id="title">A nested muh-sexpr list</title>
+  <desc id="desc">The outer list contains the symbol pair, a three-byte chunk fox, and a list of the symbols red and tail. Circles mark lists.</desc>
+  <rect x="1" y="1" width="718" height="228" rx="12" fill="#faf7ef" stroke="#cec8b6"/>
+  <path d="M302 22v186" stroke="#cec8b6"/>
   <g font-family="system-ui, sans-serif" font-size="16" font-weight="600" fill="#514d43">
-    <text x="30" y="42">Wire bytes</text>
-    <text x="432" y="42">Decoded tree</text>
+    <text x="30" y="38">Expression</text>
+    <text x="334" y="38">Tree</text>
   </g>
-  <g font-family="'DejaVu Sans Mono', monospace" fill="#211e18">
-    <g id="wire" font-size="27">
-      <text x="30" y="102"><tspan fill="#984326">p</tspan>(<tspan fill="#984326">n</tspan><tspan fill="#186b65">["]</tspan>Red Fox<tspan fill="#186b65">"</tspan></text>
-      <text x="62" y="153"><tspan fill="#984326">i</tspan>(key torch)</text>
-      <text x="62" y="204"><tspan fill="#984326">b</tspan><tspan fill="#186b65">[3B]</tspan>)#])</text>
-    </g>
-    <g font-size="21">
-      <text x="432" y="77">group <tspan fill="#984326">p</tspan></text>
-      <text x="474" y="109">chunk <tspan fill="#984326">n</tspan>  “Red Fox”</text>
-      <text x="474" y="141">group <tspan fill="#984326">i</tspan></text>
-      <text x="516" y="173">symbol key</text>
-      <text x="516" y="205">symbol torch</text>
-      <text x="474" y="237">chunk <tspan fill="#984326">b</tspan>  “)#]”</text>
-    </g>
+  <g id="expression" font-family="'DejaVu Sans Mono', monospace" font-size="28" fill="#211e18">
+    <text x="30" y="89">(pair</text>
+    <text x="64" y="137"><tspan fill="#186b65">[3B]</tspan>fox</text>
+    <text x="64" y="185">(red tail))</text>
   </g>
-  <path d="M443 85v145h21 M443 102h21 M443 134h21 M485 149v49h21 M485 166h21" fill="none" stroke="#898474" stroke-width="2"/>
+  <g fill="none" stroke="#898474" stroke-width="2" stroke-linejoin="round">
+    <path d="M492 68v19H369v27 M492 87v27 M492 87h122v29"/>
+    <path d="M614 124v29h-46v25 M614 153h48v25"/>
+  </g>
+  <g fill="#faf7ef" stroke="#514d43" stroke-width="2">
+    <circle cx="492" cy="63" r="6"/>
+    <circle cx="614" cy="120" r="6"/>
+  </g>
+  <g font-family="'DejaVu Sans Mono', monospace" font-size="23" text-anchor="middle" fill="#211e18">
+    <text x="369" y="139">pair</text>
+    <text x="492" y="139">fox</text>
+    <text x="568" y="203">red</text>
+    <text x="662" y="203">tail</text>
+  </g>
 </svg>

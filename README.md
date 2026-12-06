@@ -1,6 +1,6 @@
 # muh-sexpr
 
-![A player record with a sentinel-framed name, a nested inventory, and three literal bytes, shown alongside its decoded tree.](docs/wire-example.svg)
+![A list containing pair, the three-byte chunk fox, and the nested list (red tail), alongside its tree.](docs/wire-example.svg)
 
 ## The format
 
