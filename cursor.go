@@ -51,19 +51,6 @@ func (c *Cursor) chunk(start, end int, sigil byte) Event {
 	return Event{Kind: Chunk, Sigil: sigil, Bytes: c.src[start:end:end]}
 }
 
-// sigilAtStart only looks ahead within the current sized span.
-func (c *Cursor) sigilAtStart() byte {
-	if c.limit-c.pos >= 2 {
-		switch c.src[c.pos+1] {
-		case '(', '[':
-			if b := c.src[c.pos]; syntax.SigilByte(b) {
-				return b
-			}
-		}
-	}
-	return 0
-}
-
 // ready skips inter-element trivia and checks completed sized spans.
 func (c *Cursor) ready() error {
 	if c.err != nil {
@@ -161,11 +148,11 @@ func (c *Cursor) SkipSized() (bool, error) {
 		return false, err
 	}
 	pos := c.pos
-	if c.sigilAtStart() != 0 {
-		pos++
-	}
 	if c.src[pos] != '[' {
-		return false, nil
+		if !syntax.SigilByte(c.src[pos]) || c.limit-pos < 2 || c.src[pos+1] != '[' {
+			return false, nil
+		}
+		pos++
 	}
 	kind, _, end, err := c.header(pos)
 	if err != nil || kind != 'E' {
@@ -184,14 +171,8 @@ func (c *Cursor) Next() (Event, error) {
 			return Event{}, err
 		}
 		c.markElement()
-		if tag := c.sigilAtStart(); tag != 0 {
-			if sigil != 0 {
-				return Event{}, c.fail(c.pos, "multiple sigils on one element")
-			}
-			sigil = tag
-			c.pos++
-		}
-		switch c.src[c.pos] {
+	dispatch:
+		switch b := c.src[c.pos]; b {
 		case '(':
 			c.pos++
 			c.depth++
@@ -226,6 +207,17 @@ func (c *Cursor) Next() (Event, error) {
 			c.pos = start + n + len(sentinel)
 			return c.chunk(start, start+n, sigil), nil
 		default:
+			if syntax.SigilByte(b) && c.limit-c.pos >= 2 {
+				switch c.src[c.pos+1] {
+				case '(', '[':
+					if sigil != 0 {
+						return Event{}, c.fail(c.pos, "multiple sigils on one element")
+					}
+					sigil = b
+					c.pos++
+					goto dispatch
+				}
+			}
 			if sigil != 0 {
 				return Event{}, c.fail(c.pos, "expected a group or chunk after sigil")
 			}

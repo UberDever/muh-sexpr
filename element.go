@@ -15,7 +15,7 @@ const (
 
 // Element is one node in a parsed document.
 type Element struct {
-	kind     ElementKind
+	kind     uint8
 	sigil    byte
 	symbol   bool
 	children []Element
@@ -23,7 +23,7 @@ type Element struct {
 }
 
 // Kind reports the element type.
-func (e Element) Kind() ElementKind { return e.kind }
+func (e Element) Kind() ElementKind { return ElementKind(e.kind) }
 
 // Sigil reports the element's one-byte tag, or zero when absent.
 func (e Element) Sigil() byte { return e.sigil }
@@ -53,12 +53,12 @@ func Parse(src []byte) ([]Element, error) {
 		list := lists[len(lists)-1]
 		switch ev.Kind {
 		case BeginGroup:
-			*list = append(*list, Element{kind: ElementKindGroup, sigil: ev.Sigil})
+			*list = append(*list, Element{kind: uint8(ElementKindGroup), sigil: ev.Sigil})
 			lists = append(lists, &(*list)[len(*list)-1].children)
 		case EndGroup:
 			lists = lists[:len(lists)-1]
 		case Chunk:
-			*list = append(*list, Element{kind: ElementKindChunk, sigil: ev.Sigil, symbol: ev.IsSymbol, data: ev.Bytes})
+			*list = append(*list, Element{kind: uint8(ElementKindChunk), sigil: ev.Sigil, symbol: ev.IsSymbol, data: ev.Bytes})
 		}
 	}
 }
