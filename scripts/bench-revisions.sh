@@ -12,7 +12,7 @@ mkdir -p -- "$1"
 out=$(cd "$1" && pwd -P)
 shift
 if (( $# == 0 )); then
-    set -- ef4ea44 19c6c97 23c9449 WORKTREE
+    set -- HEAD WORKTREE
 fi
 refs=("$@")
 count=${COUNT:-8}

@@ -1,4 +1,4 @@
-# muh-sexpr wire format
+# muh-sexpr format
 
 A document is a sequence of groups and byte chunks. Groups contain elements in order.
 The syntax uses ASCII bytes. Any ASCII-preserving encoding is valid. UTF-8 is recommended.
@@ -6,7 +6,7 @@ The syntax uses ASCII bytes. Any ASCII-preserving encoding is valid. UTF-8 is re
 | Form | Meaning |
 | --- | --- |
 | `(...)` | Group, closed by the matching `)`. |
-| `symbol` | Untagged byte chunk. |
+| `symbol` | Plain byte chunk. |
 | `[nB]payload` | Chunk containing the next `n` bytes. |
 | `[S]payloadS` | Chunk ending at the first exact match for `S`. The closing sentinel is consumed and excluded from the payload. |
 | `[nE]element` | The next `n` bytes encode exactly one element, including any surrounding whitespace and comments. The wrapper yields that element. |

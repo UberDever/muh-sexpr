@@ -7,23 +7,17 @@
 A document is a sequence of groups and byte chunks. Here’s a player record:
 
 ```text
-p(
-  n[3B]fox
-  h[6E][2B]42
-  t[END]Found a key.
-Try the north door.END)
+(player
+  (name fox)
+  (hp 42)
+  (note [END]Found a key.
+Try the north door.END))
 ```
 
-The sigil `p` tags the player group. Its children are chunks tagged `n` (name),
-`h` (health), and `t` (note). The name has a three-byte payload. The note ends
-at the first matching `END` and includes the newline. In `h[6E][2B]42`, the six
-bytes inside the sized element encode the chunk `[2B]42`. Call `Next()` to read
-it with sigil `h`, or `SkipSized()` to skip the span.
+The note contains the bytes up to the closing `END`, including the newline.
+Groups and framed chunks can optionally carry a one-byte sigil.
 
 ## Go library
-
-This checkout implements the revised wire format. In particular, `{fox}` now
-decodes as the five literal bytes of a symbol. Use `[0B]` for an empty chunk.
 
 muh-sexpr is a Go library for applications that own their data format. One
 parser handles readable fields, verbatim multiline text, and raw binary. A
@@ -42,11 +36,6 @@ You can use it for:
 | `NewCursor(data)` | Walk an in-memory document one event at a time until `io.EOF`. |
 | `Parse(data)` | Build a tree for repeated access to groups and children. |
 | `NewEncoder(w)` | Write groups and length-prefixed chunks to an `io.Writer`. |
-
-Read the tag from `Event.Sigil` on a `BeginGroup` or `Chunk`, or from
-`Element.Sigil()` in the tree. Zero means untagged. Use `BeginGroupWithSigil`
-and `ChunkWithSigil` to write tagged data. Use `Event.IsSymbol` or `Element.IsSymbol()` to tell a
-bare symbol from a framed chunk with the same bytes.
 
 Both read APIs borrow chunk bytes from the input. Use `bytes.Clone` to keep a
 small field independently. For many small writes, supply a `bufio.Writer`,
@@ -81,5 +70,3 @@ IDs, toolchain, harness hashes, and raw Go benchmark samples. Pull request CI
 compares base and head and publishes the benchstat report in the run summary.
 Inspect time, allocated bytes, allocation count, and encoded size per case.
 An unsupported spelling has no sample on that revision.
-
-[Historical comparison and methodology](docs/benchmark-history.md)
