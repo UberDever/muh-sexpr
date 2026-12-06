@@ -1,33 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="230" viewBox="0 0 720 230" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="206" viewBox="0 0 640 206" role="img" aria-labelledby="title desc">
   <title id="title">A nested muh-sexpr list</title>
   <desc id="desc">The outer group carries sigil g and contains the symbol pair, a three-byte chunk fox tagged c, and a list of the symbols red and tail. Circles mark lists.</desc>
-  <rect x="1" y="1" width="718" height="228" rx="12" fill="#faf7ef" stroke="#cec8b6"/>
-  <path d="M302 22v186" stroke="#cec8b6"/>
+  <rect x="1" y="1" width="638" height="204" rx="12" fill="#faf7ef" stroke="#cec8b6"/>
+  <path d="M291 18v170" stroke="#cec8b6"/>
   <g font-family="system-ui, sans-serif" font-size="16" font-weight="600" fill="#514d43">
     <text x="30" y="38">Expression</text>
-    <text x="334" y="38">Tree</text>
+    <text x="319" y="38">Tree</text>
   </g>
   <g id="expression" font-family="'DejaVu Sans Mono', monospace" font-size="28" fill="#211e18">
-    <text x="30" y="89"><tspan fill="#984326">g</tspan>(pair</text>
-    <text x="64" y="137"><tspan fill="#984326">c</tspan><tspan fill="#186b65">[3B]</tspan>fox</text>
-    <text x="64" y="185">(red tail))</text>
+    <text x="30" y="78"><tspan fill="#984326">g</tspan>(pair</text>
+    <text x="64" y="126"><tspan fill="#984326">c</tspan><tspan fill="#186b65">[3B]</tspan>fox</text>
+    <text x="64" y="174">(red tail))</text>
   </g>
-  <g fill="none" stroke="#898474" stroke-width="2" stroke-linejoin="round">
-    <path d="M492 68v19H369v27 M492 87v27 M492 87h122v29"/>
-    <path d="M614 124v29h-46v25 M614 153h48v25"/>
+  <g fill="none" stroke="#898474" stroke-width="1.8" stroke-linecap="round">
+    <path d="M451 67l-77 31 M462 74v23 M473 67l70 31"/>
+    <path d="M546 114l-29 31 M558 114l29 31"/>
   </g>
-  <g fill="#faf7ef" stroke="#514d43" stroke-width="2">
-    <circle cx="492" cy="63" r="6"/>
-    <circle cx="614" cy="120" r="6"/>
-  </g>
-  <g font-family="'DejaVu Sans Mono', monospace" font-size="23" text-anchor="middle" fill="#211e18">
-    <text x="369" y="139">pair</text>
-    <text x="492" y="139">fox</text>
-    <text x="568" y="203">red</text>
-    <text x="662" y="203">tail</text>
-  </g>
-  <g font-family="system-ui, sans-serif" font-size="15" fill="#984326">
-    <text x="507" y="68">group sigil g</text>
-    <text x="492" y="160" text-anchor="middle">chunk sigil c</text>
+  <circle cx="462" cy="61" r="13" fill="#faf7ef" stroke="#984326" stroke-width="1.8"/>
+  <circle cx="552" cy="106" r="8" fill="#faf7ef" stroke="#514d43" stroke-width="1.8"/>
+  <g font-family="'DejaVu Sans Mono', monospace" text-anchor="middle" fill="#211e18">
+    <text x="462" y="67" font-size="21" fill="#984326">g</text>
+    <text x="366" y="121" font-size="22">pair</text>
+    <text x="462" y="121" font-size="22"><tspan dy="-7" font-size="16" fill="#984326">c</tspan><tspan dy="7">fox</tspan></text>
+    <text x="510" y="170" font-size="22">red</text>
+    <text x="595" y="170" font-size="22">tail</text>
   </g>
 </svg>
