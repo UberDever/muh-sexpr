@@ -3,15 +3,12 @@
 package integration_test
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"math/rand"
-	"os"
-	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -65,79 +62,24 @@ func makeCampaign() *campaign {
 	return game
 }
 
-// Replace the previous snapshot only after the new file has been flushed and synced.
-func writeCampaign(path string, game *campaign, legacy bool) error {
-	return replaceSnapshot(path, func(out io.Writer) error { return encodeCampaign(out, game, legacy) })
-}
-
-func replaceSnapshot(path string, encode func(io.Writer) error) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".campaign-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	out := bufio.NewWriterSize(f, 128<<10)
-	if err = encode(out); err == nil {
-		err = out.Flush()
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		return err
-	}
-	directory, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
-}
-
-func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
+func encodeCampaign(out io.Writer, game *campaign) error {
 	enc := sx.NewEncoder(out)
 	begin := func(tag byte) { enc.BeginGroupWithSigil(tag) }
 	end := func() { enc.EndGroup() }
 	var writeErr error
 	// A trailing space separates a symbol from the next symbol or tagged element.
-	symbol := func(data []byte) {
+	field := func(s string) {
 		if writeErr == nil {
-			_, writeErr = out.Write(data)
+			_, writeErr = io.WriteString(out, s)
 		}
 		if writeErr == nil {
 			_, writeErr = io.WriteString(out, " ")
 		}
 	}
-	field := func(s string) { symbol([]byte(s)) }
 	number := func(n int) { field(strconv.Itoa(n)) }
-	var encoded []byte
-	if legacy {
-		encoded = make([]byte, base64.StdEncoding.EncodedLen(1<<20))
-	}
-	blob := func(raw []byte) {
-		if legacy {
-			base64.StdEncoding.Encode(encoded, raw)
-			symbol(encoded)
-		} else {
-			enc.Chunk(raw)
-		}
-	}
 	var packed [actors * 10]byte
 	begin(campaignGroup)
-	if legacy {
-		number(3)
-	} else {
-		number(4)
-	}
+	number(4)
 	enc.Chunk([]byte("The Lantern Below"))
 	number(1729)
 	number(804031)
@@ -147,32 +89,18 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 	field("torch")
 	number(7)
 	end()
-	if !legacy {
-		begin(namesGroup)
-		for _, name := range names {
-			field(name)
-		}
-		end()
+	begin(namesGroup)
+	for _, name := range names {
+		field(name)
 	}
+	end()
 	for level := 0; level < levels; level++ {
 		begin(levelGroup)
 		number(level)
 		enc.Chunk(fmt.Appendf(nil, "洞窟 %d", level))
 		begin(actorsGroup)
-		if legacy {
-			for _, a := range game.residents[level] {
-				enc.BeginGroup()
-				number(int(a.id))
-				field(names[a.name])
-				number(int(a.x))
-				number(int(a.y))
-				number(int(a.hp))
-				end()
-			}
-		} else {
-			packActors(packed[:], game.residents[level][:])
-			enc.Chunk(packed[:])
-		}
+		packActors(packed[:], game.residents[level][:])
+		enc.Chunk(packed[:])
 		end()
 		begin(eventsGroup)
 		field("door.opens")
@@ -182,7 +110,7 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 		begin(tileGroup)
 		number(512)
 		number(512)
-		blob(game.blobs[level])
+		enc.Chunk(game.blobs[level])
 		end()
 		end()
 	}
@@ -191,7 +119,7 @@ func encodeCampaign(out io.Writer, game *campaign, legacy bool) error {
 		number(id)
 		number(512)
 		number(512)
-		blob(game.blobs[levels+id])
+		enc.Chunk(game.blobs[levels+id])
 		end()
 	}
 	end()
@@ -212,8 +140,7 @@ func packActors(packed []byte, residents []actor) {
 	}
 }
 
-func TestRoguelikeSaveLoad(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "campaign.muh")
+func TestCampaignRoundTrip(t *testing.T) {
 	game := makeCampaign()
 	var hashes [levels + assets][sha256.Size]byte
 	for i, p := range game.blobs {
@@ -225,9 +152,10 @@ func TestRoguelikeSaveLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check(writeCampaign(path, game, false))
-	data, err := os.ReadFile(path)
-	check(err)
+	var wire bytes.Buffer
+	wire.Grow((levels + assets + 1) << 20)
+	check(encodeCampaign(&wire, game))
+	data := wire.Bytes()
 	if len(data) < 384<<20 || len(data) > 385<<20 {
 		t.Fatalf("unexpected size %d", len(data))
 	}
@@ -328,27 +256,4 @@ func TestRoguelikeSaveLoad(t *testing.T) {
 		t.Fatalf("after campaign: %v", err)
 	}
 	t.Logf("verified %.1f MiB save", float64(len(data))/(1<<20))
-}
-
-func BenchmarkCampaignSave(b *testing.B) {
-	game := makeCampaign()
-	for _, tc := range []struct {
-		name  string
-		write func(string, *campaign) error
-	}{{"Base64", func(p string, g *campaign) error { return writeCampaign(p, g, true) }}, {"Raw", func(p string, g *campaign) error { return writeCampaign(p, g, false) }}, {"JSON", writeJSONCampaign}} {
-		b.Run(tc.name, func(b *testing.B) {
-			path := filepath.Join(b.TempDir(), "campaign.muh")
-			b.ReportAllocs()
-			for b.Loop() {
-				if err := tc.write(path, game); err != nil {
-					b.Fatal(err)
-				}
-			}
-			info, err := os.Stat(path)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.ReportMetric(float64(info.Size()), "wire-B")
-		})
-	}
 }

@@ -54,29 +54,32 @@ check `Encoder.Finish()`, then flush.
 
 [Round-trip example](example_test.go) · [Wire format](docs/format.md) · [Verbatim config example](integration/testdata/gateway.conf)
 
-## Performance
+## Parser performance
 
-- **Full save.** The campaign took 251 ms to save as raw muh-sexpr (384.3 MiB),
-  786 ms as streaming JSON (512.4 MiB), and 914 ms with the base64 muh-sexpr
-  layout (512.6 MiB). Both muh-sexpr layouts identify records by their group sigils.
-  Each timed save includes file sync, atomic replacement, and directory sync.
-  [Save benchmark](integration/save_test.go)
-- **Partial read.** With an 8 MiB ASCII field before the requested string,
-  a sized chunk took 236 ns, a quote-sentinel chunk 0.47 ms, a symbol 16.81 ms,
-  and JSON 14.47 ms. The sized header lets the reader skip the field by length.
-  Each reader consumed the whole in-memory record and retained only the target.
-  [Read benchmark](partial_read_test.go)
-- **Generic JSON values.** For 1,024 small records, `muhjson.Marshal` used
-  61,869 bytes, encoded in 0.69 ms, and decoded in 1.30 ms. Go's
-  `encoding/json` used 70,059 bytes, encoded in 0.95 ms, and decoded in 3.13 ms.
-  [Type mapping](docs/muh-json.md) · [Codec benchmark](muhjson/benchmark_test.go)
+`BenchmarkStress` measures cursor traversal, tree construction, skipping sized
+elements, scanning 8 MiB payloads, rejecting malformed input, and encoding
+grouped binary records. Its muh-json cases measure real encoding and decoding
+of small records, long text, and deeply nested values. Fixture creation and
+full-content checks are outside the timed loops.
 
-Times are medians of three Linux/amd64 runs with Go 1.27.4 on an Intel Xeon Platinum 8573C. Reproduce them with
+Run the suite once:
 
 ```sh
-go test ./...
-go test -tags=integration ./...
-go test . -run='^$' -bench=BenchmarkPartialRead -benchmem -benchtime=250ms -count=3
-go test ./muhjson -run='^$' -bench=BenchmarkCodecs -benchmem -benchtime=250ms -count=3
-go test -tags=integration ./integration -run='^$' -bench=BenchmarkCampaignSave -benchtime=2x -count=3
+go test . -run='^$' -bench='^BenchmarkStress$' -benchmem -cpu=1
 ```
+
+To compare a change, run the **same harness** on both revisions. This also
+works with uncommitted changes:
+
+```sh
+COUNT=8 BENCHTIME=150ms scripts/bench-revisions.sh /tmp/muh-comparison HEAD WORKTREE
+benchstat before=/tmp/muh-comparison/01.txt after=/tmp/muh-comparison/02.txt
+```
+
+Use a fresh output directory for each comparison. The script records revision
+IDs, toolchain, harness hashes, and raw Go benchmark samples. Pull request CI
+compares base and head and publishes the benchstat report in the run summary.
+Inspect time, allocated bytes, allocation count, and encoded size per case.
+An unsupported spelling has no sample on that revision.
+
+[Historical comparison and methodology](docs/benchmark-history.md)

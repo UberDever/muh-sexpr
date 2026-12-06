@@ -25,3 +25,39 @@ jobs:
       - run: go vet -tags=integration ./...
       - run: go test -race -count=1 ./...
       - run: go test -tags=integration -count=1 ./...
+
+  benchmark:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+        env:
+          GIT_DEFAULT_HASH: sha256
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compare parser performance
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_REV: ${{ github.event.pull_request.head.sha }}
+          COUNT: '8'
+          BENCHTIME: 150ms
+        run: |
+          go install golang.org/x/perf/cmd/benchstat@v0.0.0-20261117185222-4febdb082b2c
+          out="$RUNNER_TEMP/stress"
+          scripts/bench-revisions.sh "$out" "$BASE" "$HEAD_REV"
+          "$(go env GOPATH)/bin/benchstat" "base=$out/01.txt" "head=$out/02.txt" > "$out/comparison.txt"
+          {
+            echo '## Parser benchmark comparison'
+            echo 'Eight samples per revision. A tilde marks an inconclusive timing difference.'
+            echo '~~~text'
+            cat "$out/comparison.txt"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parser-benchmark
+          path: ${{ runner.temp }}/stress
