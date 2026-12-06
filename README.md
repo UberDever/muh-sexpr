@@ -1,6 +1,6 @@
 # muh-sexpr
 
-![The wire p(fox h[2B]42) and its decoded tree: a group tagged p containing the symbol fox and a chunk tagged h with payload 42.](docs/wire-example.svg)
+![A player record with a sentinel-framed name, a nested inventory, and three literal bytes, shown alongside its decoded tree.](docs/wire-example.svg)
 
 ## The format
 

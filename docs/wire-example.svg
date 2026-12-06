@@ -1,25 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="226" viewBox="0 0 800 226" role="img" aria-labelledby="title description">
-  <title id="title">From wire bytes to a muh-sexpr tree</title>
-  <desc id="description">p(fox h[2B]42) decodes to a group tagged p with two children: the symbol fox and a chunk tagged h containing the bytes 42.</desc>
-
-  <rect x="1" y="1" width="798" height="224" rx="12" fill="#faf7ef" stroke="#cec8b6"/>
-  <path d="M398 22v182" stroke="#cec8b6"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="266" viewBox="0 0 800 266" role="img" aria-labelledby="title description">
+  <title id="title">A player record on the wire and in the tree</title>
+  <desc id="description">Group p contains a name chunk n with the bytes Red Fox, an inventory group i containing the symbols key and torch, and a chunk b containing the three literal bytes )#].</desc>
+  <rect x="1" y="1" width="798" height="264" rx="12" fill="#faf7ef" stroke="#cec8b6"/>
+  <path d="M398 22v222" stroke="#cec8b6"/>
   <g font-family="system-ui, sans-serif" font-size="16" font-weight="600" fill="#514d43">
     <text x="30" y="42">Wire bytes</text>
     <text x="432" y="42">Decoded tree</text>
   </g>
-
-  <g font-family="'DejaVu Sans Mono', monospace">
-    <g fill="#211e18" font-size="30">
-      <text x="30" y="87"><tspan fill="#984326">p</tspan>(</text>
-      <text x="66" y="137">fox</text>
-      <text x="66" y="187"><tspan fill="#984326">h</tspan><tspan fill="#186b65">[2B]</tspan>42)</text>
+  <g font-family="'DejaVu Sans Mono', monospace" fill="#211e18">
+    <g id="wire" font-size="27">
+      <text x="30" y="102"><tspan fill="#984326">p</tspan>(<tspan fill="#984326">n</tspan><tspan fill="#186b65">["]</tspan>Red Fox<tspan fill="#186b65">"</tspan></text>
+      <text x="62" y="153"><tspan fill="#984326">i</tspan>(key torch)</text>
+      <text x="62" y="204"><tspan fill="#984326">b</tspan><tspan fill="#186b65">[3B]</tspan>)#])</text>
     </g>
-    <g fill="#211e18" font-size="23">
-      <text x="432" y="87">group <tspan fill="#984326">p</tspan></text>
-      <text x="482" y="137">symbol  fox</text>
-      <text x="482" y="187">chunk <tspan fill="#984326">h</tspan>  42</text>
+    <g font-size="21">
+      <text x="432" y="77">group <tspan fill="#984326">p</tspan></text>
+      <text x="474" y="109">chunk <tspan fill="#984326">n</tspan>  “Red Fox”</text>
+      <text x="474" y="141">group <tspan fill="#984326">i</tspan></text>
+      <text x="516" y="173">symbol key</text>
+      <text x="516" y="205">symbol torch</text>
+      <text x="474" y="237">chunk <tspan fill="#984326">b</tspan>  “)#]”</text>
     </g>
   </g>
-  <path d="M444 99v78q0 3 3 3h22 M444 130h25" fill="none" stroke="#898474" stroke-width="2"/>
+  <path d="M443 85v145h21 M443 102h21 M443 134h21 M485 149v49h21 M485 166h21" fill="none" stroke="#898474" stroke-width="2"/>
 </svg>
