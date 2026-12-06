@@ -10,7 +10,11 @@
   </g>
 
   <g font-family="'DejaVu Sans Mono', monospace">
-    <text x="30" y="128" font-size="38" fill="#211e18" xml:space="preserve"><tspan fill="#984326">p</tspan>(fox <tspan fill="#984326">h</tspan><tspan fill="#186b65">[2B]</tspan>42)</text>
+    <g fill="#211e18" font-size="30">
+      <text x="30" y="87"><tspan fill="#984326">p</tspan>(</text>
+      <text x="66" y="137">fox</text>
+      <text x="66" y="187"><tspan fill="#984326">h</tspan><tspan fill="#186b65">[2B]</tspan>42)</text>
+    </g>
     <g fill="#211e18" font-size="23">
       <text x="432" y="87">group <tspan fill="#984326">p</tspan></text>
       <text x="482" y="137">symbol  fox</text>
