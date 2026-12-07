@@ -43,6 +43,41 @@ check `Encoder.Finish()`, then flush.
 
 [Round-trip example](example_test.go) · [Wire format](docs/format.md) · [Verbatim config example](integration/testdata/gateway.conf)
 
+## Use case: a game save in muh-json
+
+A JSON save records the player's checkpoint, inventory, and next quest.
+
+```json
+{
+  "checkpoint": {"level": "North Gate", "position": [12, -3]},
+  "inventory": [
+    {"item": "key", "quantity": 1},
+    {"item": "torch", "quantity": 3}
+  ],
+  "nextQuest": null,
+  "player": "fox",
+  "questComplete": false
+}
+```
+
+The same save in muh-json, with line breaks for readability:
+
+```text
+o(
+  checkpoint o(level [10B]North Gate position a(:12 :-3))
+  inventory a(
+    o(item key quantity :1)
+    o(item torch quantity :3))
+  nextQuest :null
+  player fox
+  questComplete :false)
+```
+
+An `o` group holds alternating keys and values. An `a` group holds array
+elements. The `:` prefix marks numbers, booleans, and null. Short strings
+like `fox` can be symbols. `[10B]` gives the byte length of `North Gate`,
+including its space.
+
 ## Parser performance
 
 `BenchmarkStress` measures cursor traversal, tree construction, skipping sized
