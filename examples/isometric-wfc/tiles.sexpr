@@ -6,13 +6,18 @@
 # Geometry and PNGs come from manifest.json. Weights and adjacency are authored defaults.
 # A group's weight is shared across its rotations. Facings without art are unavailable.
 # Buildings meet land; an entrance annotation identifies the drawn doorway only.
-# Each placement draws one PNG. Cutout sprites retain their original transparency.
+# A flat base covers every cell, including all cells beneath multi-cell placements.
 m(
   version 1
   assets tiles
   diamond-px (32 16)
+  ground ground_bare
   map-size (80 60)
   seed 42
+  # First lay out streets. Split the land inside the perimeter into blocks
+  # 5 to 11 cells across, then fill them with WFC. Increase both for wider spacing.
+  # Maps too small for one block omit streets. Remove this field for pure WFC.
+  streets (socket road block-size (5 11))
 
   # Ground and trees
   t(id ground_bare footprint (1 1) weight 10 edges (land land land land)

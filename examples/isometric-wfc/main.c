@@ -277,6 +277,7 @@ typedef struct {
 } State;
 typedef struct {
     int width, height, boundary, socket_count;
+    int road_socket, block_size[2];
     uint32_t seed;
     State *states;
     int state_count;
@@ -286,7 +287,7 @@ typedef struct {
 typedef struct {
     Rules rules;
     const char *assets;
-    int diamond[2];
+    int diamond[2], ground_variant;
     Art *art;                       /* Parallel to variants, used only by the viewer */
     const char **labels;
     int *label_ids;
@@ -399,10 +400,10 @@ static void load_tile(Catalog *c, Node *tile)
 static Catalog catalog(Node *root)
 {
     if (root->tag != 'm' || root->text) invalid(root->at, "expected m(...)");
-    Catalog c = {0};
-    const char *keys[] = {"version", "assets", "diamond-px", "map-size", "seed", "boundary"};
-    Node *v[6] = {0};
-    fields(root, keys, v, 6, 't');
+    Catalog c = {.ground_variant = -1};
+    const char *keys[] = {"version", "assets", "diamond-px", "map-size", "seed", "boundary", "streets", "ground"};
+    Node *v[8] = {0};
+    fields(root, keys, v, 8, 't');
     for (int i = 0; i < 5; i++) need(v[i], root, keys[i]);
     integer(v[0], 1, 1);
     c.assets = word(v[1]);
@@ -416,6 +417,28 @@ static Catalog catalog(Node *root)
     if (v[5]) c.rules.boundary = socket_id(&c, word(v[5]));
     for (Node *n = root->child; n; n = n->next) if (n->tag == 't') load_tile(&c, n);
     if (!c.rules.variant_count) invalid(root->at, "manifest needs at least one tile");
+    if (v[6]) {
+        const char *street_keys[] = {"socket", "block-size"};
+        Node *options[2] = {0};
+        fields(v[6], street_keys, options, 2, 0);
+        const char *label = word(need(options[0], v[6], "socket"));
+        for (int i = 0; i < c.label_count; i++)
+            if (!strcmp(c.labels[i], label)) c.rules.road_socket = c.label_ids[i];
+        if (!c.rules.road_socket) invalid(options[0]->at, "no tile has socket '%s'", label);
+        int *size = c.rules.block_size;
+        tuple(need(options[1], v[6], "block-size"), size, 2, 1, MAX_CELLS);
+        if (size[1] < 2 * size[0])
+            invalid(options[1]->at, "maximum block size must be at least twice the minimum");
+    }
+    if (v[7]) {
+        const char *id = word(v[7]);
+        for (int i = 0; i < c.rules.variant_count; i++) {
+            const Variant *tile = &c.rules.variants[i];
+            if (!strcmp(tile->id, id) && tile->turn == 0 && tile->width == 1 && tile->height == 1)
+                c.ground_variant = i;
+        }
+        if (c.ground_variant < 0) invalid(v[7]->at, "ground '%s' needs a 1x1 tile with a turn 0 view", id);
+    }
     return c;
 }
 
@@ -450,6 +473,62 @@ static uint32_t random32(uint32_t *seed)
     z = (z ^ (z >> 16)) * UINT32_C(0x21f0aaad);
     z = (z ^ (z >> 15)) * UINT32_C(0x735a2d97);
     return z ^ (z >> 15);
+}
+
+/* Plan connected street segments on the logical grid before allocating WFC
+ * domains. Each byte describes the exact N/E/S/W road connections of one
+ * cell. The planner uses no tiles, art, or solver state. */
+static void street_segment(unsigned char *plan, int start, int end, int stride, int dir)
+{
+    for (int i = start; i < end; i += stride) {
+        plan[i] |= 1u << dir;
+        plan[i + stride] |= 1u << ((dir + 2) % DIRS);
+    }
+}
+
+/* Coordinates are the four enclosing streets, inclusive. Splitting along the
+ * longer interior dimension gives each new block access to the existing road
+ * network at both ends. The middle third bounds recursion depth on long maps. */
+static void divide_blocks(const Rules *r, unsigned char *plan, uint32_t *rng,
+                          int left, int top, int right, int bottom)
+{
+    int w = right - left - 1, h = bottom - top - 1;
+    int length = w > h ? w : h;
+    if (length <= r->block_size[1]) return;
+    bool vertical = w > h || (w == h && (random32(rng) & 1));
+    int low = length / 3;
+    if (low < r->block_size[0]) low = r->block_size[0];
+    int count = length - 2 * low;
+    int offset = 1 + low + (int)(random32(rng) % (uint32_t)count);
+    if (vertical) {
+        int x = left + offset;
+        street_segment(plan, top * r->width + x, bottom * r->width + x, r->width, SOUTH);
+        divide_blocks(r, plan, rng, left, top, x, bottom);
+        divide_blocks(r, plan, rng, x, top, right, bottom);
+    } else {
+        int y = top + offset;
+        street_segment(plan, y * r->width + left, y * r->width + right, 1, EAST);
+        divide_blocks(r, plan, rng, left, top, right, y);
+        divide_blocks(r, plan, rng, left, y, right, bottom);
+    }
+}
+
+static unsigned char *plan_streets(const Rules *r)
+{
+    if (!r->road_socket) return NULL;
+    unsigned char *plan = zero((size_t)r->width * r->height, 1);
+    int min = r->block_size[0];
+    if (r->width < min + 2 || r->height < min + 2) return plan;
+    int left = r->width >= min + 4, top = r->height >= min + 4;
+    int right = r->width - 1 - left, bottom = r->height - 1 - top;
+    int nw = top * r->width + left, se = bottom * r->width + right;
+    street_segment(plan, nw, top * r->width + right, 1, EAST);
+    street_segment(plan, bottom * r->width + left, se, 1, EAST);
+    street_segment(plan, nw, bottom * r->width + left, r->width, SOUTH);
+    street_segment(plan, top * r->width + right, se, r->width, SOUTH);
+    uint32_t rng = r->seed;
+    divide_blocks(r, plan, &rng, left, top, right, bottom);
+    return plan;
 }
 
 static bool earlier(Solver *s, int a, int b)
@@ -568,7 +647,7 @@ static bool propagate(Solver *s)
     return true;
 }
 
-static void initialize(Solver *s, const Rules *r)
+static void initialize(Solver *s, const Rules *r, const unsigned char *streets)
 {
     int cells = r->width * r->height, states = r->state_count;
     if ((uint64_t)cells * states > 100000000)
@@ -580,6 +659,13 @@ static void initialize(Solver *s, const Rules *r)
     s->heap = resize(NULL, cells, sizeof *s->heap);
     s->stack = resize(NULL, cells, sizeof *s->stack);
     s->seen = zero(r->socket_count + 1, sizeof *s->seen);
+    unsigned char *road_mask = NULL;
+    if (streets) {
+        road_mask = zero(states, 1);
+        for (int k = 0; k < states; k++)
+            for (int d = 0; d < DIRS; d++)
+                if (r->states[k].socket[d] == r->road_socket) road_mask[k] |= 1u << d;
+    }
     for (int i = 0; i < cells; i++) {
         int x = i % r->width, y = i / r->width;
         bool rim[] = {y == 0, x + 1 == r->width, y + 1 == r->height, x == 0};
@@ -590,14 +676,20 @@ static void initialize(Solver *s, const Rules *r)
             const Variant *v = &r->variants[p->variant];
             int ox = x - p->x, oy = y - p->y;
             bool fits = ox >= 0 && oy >= 0 && ox + v->width <= r->width && oy + v->height <= r->height;
+            if (streets && road_mask[k] != streets[i]) fits = false;
             if (r->boundary)
                 for (int d = 0; d < DIRS; d++)
                     if (rim[d] && p->socket[d] != r->boundary) fits = false;
             s->allowed[(size_t)i * states + k] = fits;
         }
         refresh(s, i);
+        if (!s->cell[i].options && streets)
+            fail("%s: no tile fits the street plan at (%d,%d), road mask N/E/S/W = %d%d%d%d",
+                 manifest_path, x, y, !!(streets[i] & 1), !!(streets[i] & 2),
+                 !!(streets[i] & 4), !!(streets[i] & 8));
         enqueue(s, i);
     }
+    free(road_mask);
 }
 
 static int choose(Solver *s, int cell)
@@ -637,7 +729,9 @@ static void backtrack(Solver *s)
 static World generate(const Rules *r)
 {
     Solver s;
-    initialize(&s, r);
+    unsigned char *streets = plan_streets(r);
+    initialize(&s, r, streets);
+    free(streets);
     unsigned failures = 0;
     for (;;) {
         if (!propagate(&s)) {
@@ -753,6 +847,13 @@ static Scene make_scene(const World *world, const Catalog *c)
     load_sprites(&scene, c);
     double half_w = c->diamond[0] * 0.5, half_h = c->diamond[1] * 0.5;
     double xmin = DBL_MAX, ymin = DBL_MAX, xmax = -DBL_MAX, ymax = -DBL_MAX;
+    if (c->ground_variant >= 0) {
+        Sprite base = scene.sprites[c->ground_variant];
+        xmin = (1 - world->height) * half_w - base.anchor.x;
+        xmax = (world->width - 1) * half_w - base.anchor.x + base.source.width;
+        ymin = 2 * half_h - base.anchor.y;
+        ymax = (world->width + world->height) * half_h - base.anchor.y + base.source.height;
+    }
     for (int i = 0; i < world->count; i++) {
         Placement p = world->items[i];
         int vi = 0;
@@ -760,6 +861,7 @@ static Scene make_scene(const World *world, const Catalog *c)
             const Variant *v = &c->rules.variants[vi];
             if (v->turn == p.turn && !strcmp(v->id, p.tile_id)) break;
         }
+        if (vi == c->ground_variant) continue;  /* Already drawn in the ground pass. */
         if (vi == c->rules.variant_count) fail("Unknown placement '%s' turn %d", p.tile_id, p.turn);
         const Variant *v = &c->rules.variants[vi];
         Sprite art = scene.sprites[vi];
@@ -783,7 +885,7 @@ static Scene make_scene(const World *world, const Catalog *c)
         }
     }
     scene.bounds = (Rectangle){xmin, ymin, xmax - xmin, ymax - ymin};
-    qsort(scene.strips, scene.strip_count, sizeof *scene.strips, strip_order);
+    if (scene.strip_count) qsort(scene.strips, scene.strip_count, sizeof *scene.strips, strip_order);
     return scene;
 }
 
@@ -835,6 +937,30 @@ static void update_camera(Camera2D *cam, Rectangle bounds)
     if (plus != minus) zoom_at(cam, cam->offset, powf(3, (plus - minus) * dt), min_zoom);
 }
 
+/* Draw the flat layer back to front. On each screen row, x+y is constant;
+ * increasing x by one cell moves the next diamond one full tile width right. */
+static void draw_ground(const World *world, const Catalog *c, const Scene *scene, Rectangle visible)
+{
+    if (c->ground_variant < 0) return;
+    Sprite tile = scene->sprites[c->ground_variant];
+    double pitch = c->diamond[0], half_h = c->diamond[1] * 0.5;
+    for (int row = 0; row < world->width + world->height - 1; row++) {
+        double top = (row + 2) * half_h - tile.anchor.y;
+        if (top + tile.source.height <= visible.y) continue;
+        if (top >= visible.y + visible.height) break;
+        double left = -row * (pitch * 0.5) - tile.anchor.x;
+        double first = fmax(0, row - world->height + 1);
+        double last = fmin(world->width - 1, row);
+        first = fmax(first, ceil((visible.x - tile.source.width - left) / pitch));
+        last = fmin(last, floor((visible.x + visible.width - left) / pitch));
+        if (first > last) continue;
+        for (int x = (int)first; x <= (int)last; x++) {
+            Vector2 pos = {(float)(left + x * pitch), (float)top};
+            DrawTextureRec(tile.texture, tile.source, pos, WHITE);
+        }
+    }
+}
+
 static void display(const World *world, const Catalog *c)
 {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
@@ -851,6 +977,7 @@ static void display(const World *world, const Catalog *c)
         BeginDrawing();
         ClearBackground((Color){33, 39, 43, 255});
         BeginMode2D(camera);
+        draw_ground(world, c, &scene, visible);
         for (size_t i = 0; i < scene.strip_count; i++) {
             const Strip *p = &scene.strips[i];
             if (CheckCollisionRecs(visible, p->dst))
