@@ -271,13 +271,16 @@ typedef struct {
     const char *id;
     int turn, width, height;
 } Variant;
+enum Habitat { CITY, CLEARING, FOREST, LAKE };
 typedef struct {
     int variant, x, y, socket[DIRS];
+    enum Habitat habitat;
     double weight, wlogw;
 } State;
 typedef struct {
     int width, height, boundary, socket_count;
     int road_socket, block_size[2];
+    int water_socket, forest_percent, lake_percent;
     uint32_t seed;
     State *states;
     int state_count;
@@ -358,9 +361,9 @@ static void add_view(Catalog *c, Node *view, const char *id, int w, int h,
 
 static void load_tile(Catalog *c, Node *tile)
 {
-    const char *keys[] = {"id", "footprint", "weight", "edges"};
-    Node *v[4] = {0};
-    fields(tile, keys, v, 4, 'v');
+    const char *keys[] = {"id", "footprint", "weight", "edges", "habitat"};
+    Node *v[5] = {0};
+    fields(tile, keys, v, 5, 'v');
     for (int i = 0; i < 4; i++) need(v[i], tile, keys[i]);
     const char *id = word(v[0]);
     for (int i = 0; i < c->rules.variant_count; i++)
@@ -391,9 +394,20 @@ static void load_tile(Catalog *c, Node *tile)
     int views = 0;
     for (Node *n = tile->child; n; n = n->next) if (n->tag == 'v') views++;
     if (!views) invalid(tile->at, "tile '%s' needs at least one view", id);
+    enum Habitat habitat = CITY;
+    if (v[4]) {
+        const char *role = word(v[4]);
+        if (!strcmp(role, "forest")) habitat = FOREST;
+        else if (!strcmp(role, "lake")) habitat = LAKE;
+        else if (!strcmp(role, "clearing")) habitat = CLEARING;
+        else invalid(v[4]->at, "unknown habitat '%s'", role);
+        if (wh[0] != 1 || wh[1] != 1) invalid(v[4]->at, "park tiles must occupy a single cell");
+    }
+    int start = c->rules.state_count;
     unsigned turns = 0;
     for (Node *n = tile->child; n; n = n->next)
         if (n->tag == 'v') add_view(c, n, id, wh[0], wh[1], edge, mass / views, &turns);
+    for (int k = start; k < c->rules.state_count; k++) c->rules.states[k].habitat = habitat;
     for (int d = 0; d < DIRS; d++) free(edge[d]);
 }
 
@@ -401,9 +415,9 @@ static Catalog catalog(Node *root)
 {
     if (root->tag != 'm' || root->text) invalid(root->at, "expected m(...)");
     Catalog c = {.ground_variant = -1};
-    const char *keys[] = {"version", "assets", "diamond-px", "map-size", "seed", "boundary", "streets", "ground"};
-    Node *v[8] = {0};
-    fields(root, keys, v, 8, 't');
+    const char *keys[] = {"version", "assets", "diamond-px", "map-size", "seed", "boundary", "streets", "ground", "parks"};
+    Node *v[9] = {0};
+    fields(root, keys, v, 9, 't');
     for (int i = 0; i < 5; i++) need(v[i], root, keys[i]);
     integer(v[0], 1, 1);
     c.assets = word(v[1]);
@@ -438,6 +452,28 @@ static Catalog catalog(Node *root)
                 c.ground_variant = i;
         }
         if (c.ground_variant < 0) invalid(v[7]->at, "ground '%s' needs a 1x1 tile with a turn 0 view", id);
+    }
+    if (v[8]) {
+        const char *park_keys[] = {"forest-percent", "lake-percent", "water-socket"};
+        Node *options[3] = {0};
+        fields(v[8], park_keys, options, 3, 0);
+        for (int i = 0; i < 3; i++) need(options[i], v[8], park_keys[i]);
+        Rules *r = &c.rules;
+        if (!r->road_socket) invalid(v[8]->at, "parks require street blocks");
+        r->forest_percent = (int)integer(options[0], 0, 100);
+        r->lake_percent = (int)integer(options[1], 0, 100);
+        if (r->forest_percent + r->lake_percent > 100)
+            invalid(v[8]->at, "park percentages exceed 100");
+        const char *water = word(options[2]);
+        for (int i = 0; i < c.label_count; i++)
+            if (!strcmp(c.labels[i], water)) r->water_socket = c.label_ids[i];
+        if (!r->water_socket || r->water_socket == r->road_socket)
+            invalid(options[2]->at, "expected a water socket distinct from the street socket");
+        bool present[LAKE + 1] = {0};
+        for (int i = 0; i < r->state_count; i++) present[r->states[i].habitat] = true;
+        if (((r->forest_percent || r->lake_percent) && !present[CLEARING]) ||
+            (r->forest_percent && !present[FOREST]) || (r->lake_percent && !present[LAKE]))
+            invalid(v[8]->at, "missing habitat tiles for the requested parks");
     }
     return c;
 }
@@ -486,15 +522,30 @@ static void street_segment(unsigned char *plan, int start, int end, int stride, 
     }
 }
 
+typedef struct { int x, y, w, h; } Block;
+typedef struct { unsigned char habitat, water; } ParkCell;
+typedef struct {
+    unsigned char *streets;
+    Block *blocks;
+    size_t count, capacity;
+    ParkCell *parks;
+} Plan;
+
 /* Coordinates are the four enclosing streets, inclusive. Splitting along the
  * longer interior dimension gives each new block access to the existing road
  * network at both ends. The middle third bounds recursion depth on long maps. */
-static void divide_blocks(const Rules *r, unsigned char *plan, uint32_t *rng,
+static void divide_blocks(const Rules *r, Plan *plan, uint32_t *rng,
                           int left, int top, int right, int bottom)
 {
     int w = right - left - 1, h = bottom - top - 1;
     int length = w > h ? w : h;
-    if (length <= r->block_size[1]) return;
+    if (length <= r->block_size[1]) {
+        if (r->water_socket && w >= 5 && h >= 5) {
+            plan->blocks = grow(plan->blocks, &plan->capacity, plan->count + 1, sizeof *plan->blocks);
+            plan->blocks[plan->count++] = (Block){left + 1, top + 1, w, h};
+        }
+        return;
+    }
     bool vertical = w > h || (w == h && (random32(rng) & 1));
     int low = length / 3;
     if (low < r->block_size[0]) low = r->block_size[0];
@@ -502,33 +553,78 @@ static void divide_blocks(const Rules *r, unsigned char *plan, uint32_t *rng,
     int offset = 1 + low + (int)(random32(rng) % (uint32_t)count);
     if (vertical) {
         int x = left + offset;
-        street_segment(plan, top * r->width + x, bottom * r->width + x, r->width, SOUTH);
+        street_segment(plan->streets, top * r->width + x, bottom * r->width + x, r->width, SOUTH);
         divide_blocks(r, plan, rng, left, top, x, bottom);
         divide_blocks(r, plan, rng, x, top, right, bottom);
     } else {
         int y = top + offset;
-        street_segment(plan, y * r->width + left, y * r->width + right, 1, EAST);
+        street_segment(plan->streets, y * r->width + left, y * r->width + right, 1, EAST);
         divide_blocks(r, plan, rng, left, top, right, y);
         divide_blocks(r, plan, rng, left, y, right, bottom);
     }
 }
 
-static unsigned char *plan_streets(const Rules *r)
+static void plan_streets(const Rules *r, Plan *plan)
 {
-    if (!r->road_socket) return NULL;
-    unsigned char *plan = zero((size_t)r->width * r->height, 1);
+    if (!r->road_socket) return;
+    plan->streets = zero((size_t)r->width * r->height, 1);
     int min = r->block_size[0];
-    if (r->width < min + 2 || r->height < min + 2) return plan;
+    if (r->width < min + 2 || r->height < min + 2) return;
     int left = r->width >= min + 4, top = r->height >= min + 4;
     int right = r->width - 1 - left, bottom = r->height - 1 - top;
     int nw = top * r->width + left, se = bottom * r->width + right;
-    street_segment(plan, nw, top * r->width + right, 1, EAST);
-    street_segment(plan, bottom * r->width + left, se, 1, EAST);
-    street_segment(plan, nw, bottom * r->width + left, r->width, SOUTH);
-    street_segment(plan, top * r->width + right, se, r->width, SOUTH);
+    street_segment(plan->streets, nw, top * r->width + right, 1, EAST);
+    street_segment(plan->streets, bottom * r->width + left, se, 1, EAST);
+    street_segment(plan->streets, nw, bottom * r->width + left, r->width, SOUTH);
+    street_segment(plan->streets, top * r->width + right, se, r->width, SOUTH);
     uint32_t rng = r->seed;
     divide_blocks(r, plan, &rng, left, top, right, bottom);
-    return plan;
+}
+
+/* Shape a patch inside an eligible street block. A stand has a continuous
+ * wooded core and thinner edges. A pond keeps a dry bank one cell wide;
+ * the cell mask later selects a shore sprite wherever water meets the bank. */
+static void plant_park(const Rules *r, Plan *plan, Block b, bool pond, uint32_t *rng)
+{
+    double rx = (b.w - 2) * 0.5, ry = (b.h - 2) * 0.5;
+    int cx = (b.w - 1) / 2, cy = (b.h - 1) / 2;
+    double skew = ((int)(random32(rng) % 41) - 20) / 100.0;
+    for (int y = 0; y < b.h; y++) {
+        for (int x = 0; x < b.w; x++) {
+            double v = (y - cy) / ry, u = (x - cx) / rx - skew * v;
+            double radius2 = u * u + v * v;
+            bool bank = x == 0 || y == 0 || x + 1 == b.w || y + 1 == b.h;
+            enum Habitat cover = CLEARING;
+            if (pond) {
+                if (!bank && radius2 <= 1) cover = LAKE;
+            } else if (radius2 < 0.64 || (radius2 < 1.45 && random32(rng) % 100 < 67)) {
+                cover = FOREST;
+            }
+            plan->parks[(b.y + y) * r->width + b.x + x].habitat = cover;
+        }
+    }
+}
+
+static void plan_parks(const Rules *r, Plan *plan)
+{
+    if (!r->water_socket) return;
+    plan->parks = zero((size_t)r->width * r->height, sizeof *plan->parks);
+    uint32_t rng = r->seed ^ UINT32_C(0xa6c82d91);
+    size_t lakes = (plan->count * r->lake_percent + 50) / 100;
+    size_t total = (plan->count * (r->lake_percent + r->forest_percent) + 50) / 100;
+    for (size_t i = 0; i < total; i++) {
+        size_t pick = i + random32(&rng) % (plan->count - i);
+        Block selected = plan->blocks[pick];
+        plan->blocks[pick] = plan->blocks[i];
+        plant_park(r, plan, selected, i < lakes, &rng);
+    }
+    int offset[] = {-r->width, 1, r->width, -1};
+    for (int i = 0; i < r->width * r->height; i++) {
+        if (plan->parks[i].habitat != LAKE) continue;
+        /* Water always has an enclosing bank, so all four neighbors exist. */
+        for (int d = 0; d < DIRS; d++)
+            if (plan->parks[i + offset[d]].habitat == LAKE) plan->parks[i].water |= 1u << d;
+    }
 }
 
 static bool earlier(Solver *s, int a, int b)
@@ -647,7 +743,7 @@ static bool propagate(Solver *s)
     return true;
 }
 
-static void initialize(Solver *s, const Rules *r, const unsigned char *streets)
+static void initialize(Solver *s, const Rules *r, const Plan *plan)
 {
     int cells = r->width * r->height, states = r->state_count;
     if ((uint64_t)cells * states > 100000000)
@@ -659,12 +755,13 @@ static void initialize(Solver *s, const Rules *r, const unsigned char *streets)
     s->heap = resize(NULL, cells, sizeof *s->heap);
     s->stack = resize(NULL, cells, sizeof *s->stack);
     s->seen = zero(r->socket_count + 1, sizeof *s->seen);
-    unsigned char *road_mask = NULL;
-    if (streets) {
-        road_mask = zero(states, 1);
-        for (int k = 0; k < states; k++)
-            for (int d = 0; d < DIRS; d++)
-                if (r->states[k].socket[d] == r->road_socket) road_mask[k] |= 1u << d;
+    unsigned char *road_mask = zero(states, 1), *water_mask = zero(states, 1);
+    for (int k = 0; k < states; k++) {
+        for (int d = 0; d < DIRS; d++) {
+            int socket = r->states[k].socket[d];
+            if (socket == r->road_socket) road_mask[k] |= 1u << d;
+            if (socket == r->water_socket) water_mask[k] |= 1u << d;
+        }
     }
     for (int i = 0; i < cells; i++) {
         int x = i % r->width, y = i / r->width;
@@ -676,20 +773,25 @@ static void initialize(Solver *s, const Rules *r, const unsigned char *streets)
             const Variant *v = &r->variants[p->variant];
             int ox = x - p->x, oy = y - p->y;
             bool fits = ox >= 0 && oy >= 0 && ox + v->width <= r->width && oy + v->height <= r->height;
-            if (streets && road_mask[k] != streets[i]) fits = false;
+            if (plan->streets && road_mask[k] != plan->streets[i]) fits = false;
+            if (plan->parks) {
+                ParkCell cell = plan->parks[i];
+                bool in_habitat = cell.habitat == CITY ? p->habitat <= CLEARING : p->habitat == cell.habitat;
+                if (!in_habitat || water_mask[k] != cell.water) fits = false;
+            }
             if (r->boundary)
                 for (int d = 0; d < DIRS; d++)
                     if (rim[d] && p->socket[d] != r->boundary) fits = false;
             s->allowed[(size_t)i * states + k] = fits;
         }
         refresh(s, i);
-        if (!s->cell[i].options && streets)
-            fail("%s: no tile fits the street plan at (%d,%d), road mask N/E/S/W = %d%d%d%d",
-                 manifest_path, x, y, !!(streets[i] & 1), !!(streets[i] & 2),
-                 !!(streets[i] & 4), !!(streets[i] & 8));
+        if (!s->cell[i].options && plan->streets)
+            fail("%s: no tile fits the plan at (%d,%d), road mask %u, water mask %u",
+                 manifest_path, x, y, (unsigned)plan->streets[i],
+                 plan->parks ? (unsigned)plan->parks[i].water : 0u);
         enqueue(s, i);
     }
-    free(road_mask);
+    free(road_mask); free(water_mask);
 }
 
 static int choose(Solver *s, int cell)
@@ -729,9 +831,11 @@ static void backtrack(Solver *s)
 static World generate(const Rules *r)
 {
     Solver s;
-    unsigned char *streets = plan_streets(r);
-    initialize(&s, r, streets);
-    free(streets);
+    Plan plan = {0};
+    plan_streets(r, &plan);
+    plan_parks(r, &plan);
+    initialize(&s, r, &plan);
+    free(plan.streets); free(plan.blocks); free(plan.parks);
     unsigned failures = 0;
     for (;;) {
         if (!propagate(&s)) {
