@@ -3,6 +3,9 @@
  * cc -std=c11 -O2 -Wall -Wextra main.c -o wfc $(pkg-config --cflags --libs raylib) -lm
  * ./wfc [tiles.sexpr]       ./wfc --check [tiles.sexpr]   (no display or art needed)
  *
+ * Export writes map-<unix-timestamp>.sexpr in the working directory. Import
+ * opens that directory's map picker (Up/Down, Enter, Esc). Reroll uses a new seed.
+ *
  * Minimal manifest (paths relative to manifest, image relative to assets):
  * m(version 1 assets assets diamond-px (64 32) map-size (80 60) seed 42
  *   t(id grass footprint (1 1) weight 1 edges (land land land land)
@@ -14,7 +17,13 @@
  * anchor is the front ground corner, measured in pixel-edge coordinates.
  * Map boundaries are open; optional m field "boundary land" imposes a socket.
  */
+#define _POSIX_C_SOURCE 200809L
 #include <raylib.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #include <errno.h>
 #include <float.h>
 #include <limits.h>
@@ -27,6 +36,7 @@
 #include <string.h>
 
 enum { NORTH, EAST, SOUTH, WEST, DIRS };
+enum { MESSAGE_SIZE = 320, MAP_BYTES = 192 * 1024 * 1024 };
 enum { MAX_CELLS = 1000000, MAX_STATES = 1000000 };
 static const char *manifest_path;
 
@@ -74,6 +84,8 @@ typedef struct Node {
 typedef struct {
     const unsigned char *data;
     size_t pos, end;
+    const char *error;
+    int *node_budget;                /* Optional node limit for a fixed-size save record */
 } Reader;
 
 static const unsigned char *source;
@@ -115,11 +127,30 @@ static char *chunk(const unsigned char *bytes, size_t n, size_t at)
     return s;
 }
 
+static void free_tree(Node *n)
+{
+    while (n) {
+        Node *next = n->next;
+        free_tree(n->child);
+        free(n->text);
+        free(n);
+        n = next;
+    }
+}
+
+static Node *bad_element(Reader *r, Node *partial, const char *message)
+{
+    r->error = message;
+    free_tree(partial);
+    return NULL;
+}
+
 static Node *element(Reader *r, int depth)
 {
     skip(r);
     size_t start = r->pos;
-    if (depth > 64 || start == r->end) invalid(start, "expected element or nesting too deep");
+    if (r->node_budget && --*r->node_budget < 0) return bad_element(r, NULL, "oversized map record");
+    if (depth > 64 || start == r->end) return bad_element(r, NULL, "expected element or nesting too deep");
     const unsigned char *data = r->data;
     unsigned char c = data[r->pos], tag = 0;
     if (r->pos + 1 < r->end && c >= '!' && c <= '~' && !strchr("()[]{}#", c)
@@ -135,19 +166,20 @@ static Node *element(Reader *r, int depth)
         skip(r);
         while (r->pos < r->end && data[r->pos] != ')') {
             *tail = element(r, depth + 1);
+            if (!*tail) return bad_element(r, node, r->error);
             tail = &(*tail)->next;
             skip(r);
         }
-        if (r->pos == r->end) invalid(start, "unclosed group");
+        if (r->pos == r->end) return bad_element(r, node, "unclosed group");
         r->pos++;
     } else if (c == '[') {
         size_t header = ++r->pos;
         while (r->pos < r->end && data[r->pos] != ']') {
-            if (white(data[r->pos])) invalid(start, "whitespace in header");
+            if (white(data[r->pos])) return bad_element(r, node, "whitespace in header");
             r->pos++;
         }
         size_t len = r->pos - header;
-        if (!len || r->pos == r->end) invalid(start, "invalid chunk header");
+        if (!len || r->pos == r->end) return bad_element(r, node, "invalid chunk header");
         r->pos++;
         unsigned char kind = data[header + len - 1];
         bool sized = len > 1 && (kind == 'B' || kind == 'E');
@@ -157,45 +189,39 @@ static Node *element(Reader *r, int depth)
             size_t n = 0;
             for (size_t j = 0; j < len - 1; j++) {
                 unsigned digit = data[header + j] - '0';
-                if (n > (SIZE_MAX - digit) / 10) invalid(start, "chunk length overflow");
+                if (n > (SIZE_MAX - digit) / 10) return bad_element(r, node, "chunk length overflow");
                 n = n * 10 + digit;
             }
-            if (n > r->end - r->pos) invalid(start, "chunk exceeds enclosing span");
+            if (n > r->end - r->pos) return bad_element(r, node, "chunk exceeds enclosing span");
             if (kind == 'E') {
-                Reader sub = {data, r->pos, r->pos + n};
+                Reader sub = {data, r->pos, r->pos + n, NULL, r->node_budget};
                 free(node);
                 node = element(&sub, depth + 1);
+                if (!node) { r->pos = sub.pos; return bad_element(r, NULL, sub.error); }
                 skip(&sub);
-                if (sub.pos != sub.end) invalid(start, "expected one sized element");
-            } else node->text = chunk(data + r->pos, n, start);
+                if (sub.pos != sub.end) return bad_element(r, node, "expected one sized element");
+            } else {
+                if (memchr(data + r->pos, 0, n)) return bad_element(r, node, "NUL in text");
+                node->text = chunk(data + r->pos, n, start);
+            }
             r->pos += n;
         } else {
             size_t payload = r->pos;
             while (len <= r->end - r->pos && memcmp(data + r->pos, data + header, len)) r->pos++;
-            if (len > r->end - r->pos) invalid(start, "missing closing sentinel");
+            if (len > r->end - r->pos) return bad_element(r, node, "missing closing sentinel");
+            if (memchr(data + payload, 0, r->pos - payload)) return bad_element(r, node, "NUL in text");
             node->text = chunk(data + payload, r->pos - payload, start);
             r->pos += len;
         }
     } else {
         while (r->pos < r->end && !white(data[r->pos]) && !strchr("()[]#", data[r->pos]))
             r->pos++;
-        if (r->pos == start) invalid(start, "unexpected byte");
+        if (r->pos == start) return bad_element(r, node, "unexpected byte");
         node->text = chunk(data + start, r->pos - start, start);
     }
-    if (tag && node->tag) invalid(start, "multiple sigils");
+    if (tag && node->tag) return bad_element(r, node, "multiple sigils");
     if (tag) node->tag = tag;
     return node;
-}
-
-static void free_tree(Node *n)
-{
-    while (n) {
-        Node *next = n->next;
-        free_tree(n->child);
-        free(n->text);
-        free(n);
-        n = next;
-    }
 }
 
 static unsigned char *read_file(const char *path, size_t *length)
@@ -743,7 +769,7 @@ static bool propagate(Solver *s)
     return true;
 }
 
-static void initialize(Solver *s, const Rules *r, const Plan *plan)
+static bool initialize(Solver *s, const Rules *r, const Plan *plan, char *message)
 {
     int cells = r->width * r->height, states = r->state_count;
     if ((uint64_t)cells * states > 100000000)
@@ -785,13 +811,15 @@ static void initialize(Solver *s, const Rules *r, const Plan *plan)
             s->allowed[(size_t)i * states + k] = fits;
         }
         refresh(s, i);
-        if (!s->cell[i].options && plan->streets)
-            fail("%s: no tile fits the plan at (%d,%d), road mask %u, water mask %u",
-                 manifest_path, x, y, (unsigned)plan->streets[i],
-                 plan->parks ? (unsigned)plan->parks[i].water : 0u);
+        if (!s->cell[i].options) {
+            snprintf(message, MESSAGE_SIZE, "No tile fits the plan at (%d,%d)", x, y);
+            free(road_mask); free(water_mask);
+            return false;
+        }
         enqueue(s, i);
     }
     free(road_mask); free(water_mask);
+    return true;
 }
 
 static int choose(Solver *s, int cell)
@@ -828,20 +856,23 @@ static void backtrack(Solver *s)
     enqueue(s, d.cell);
 }
 
-static World generate(const Rules *r)
+static World generate(const Rules *r, char *message)
 {
     Solver s;
     Plan plan = {0};
     plan_streets(r, &plan);
     plan_parks(r, &plan);
-    initialize(&s, r, &plan);
+    bool possible = initialize(&s, r, &plan, message);
     free(plan.streets); free(plan.blocks); free(plan.parks);
     unsigned failures = 0;
-    for (;;) {
+    while (possible) {
         if (!propagate(&s)) {
-            if (!s.depth) fail("%s: no tiling satisfies the map dimensions and edge rules", manifest_path);
-            if (++failures > 100000) fail("%s: search limit reached after 100000 backtracks (seed %u)",
-                                          manifest_path, r->seed);
+            if (!s.depth || ++failures > 100000) {
+                snprintf(message, MESSAGE_SIZE, "Seed %u: %s", r->seed,
+                         s.depth ? "search limit reached" : "no tiling satisfies the rules");
+                possible = false;
+                break;
+            }
             backtrack(&s);
             continue;
         }
@@ -855,7 +886,7 @@ static World generate(const Rules *r)
     }
     World world = {r->width, r->height, 0, r->seed, NULL};
     size_t cap = 0;
-    for (int i = 0; i < s.cells; i++) {
+    for (int i = 0; possible && i < s.cells; i++) {
         int k = choose(&s, i);
         const State *state = &r->states[k];
         if (state->x || state->y) continue;
@@ -866,6 +897,172 @@ static World generate(const Rules *r)
     free(s.cell); free(s.allowed); free(s.queue); free(s.heap);
     free(s.stack); free(s.seen); free(s.trail);
     return world;
+}
+
+/* Saves are muh-sexpr records: v(version width height seed), then one
+ * p(x y turn tile-id) per placement. The active catalog supplies footprints
+ * and artwork. IDs can use framed chunks when they contain syntax bytes. */
+static int variant_index(const Rules *r, const char *id, int turn)
+{
+    for (int i = 0; i < r->variant_count; i++)
+        if (r->variants[i].turn == turn && !strcmp(r->variants[i].id, id)) return i;
+    return -1;
+}
+
+static bool write_world(FILE *out, const World *world)
+{
+    if (fprintf(out, "v(1 %d %d %u)\n", world->width, world->height, world->seed) < 0) return false;
+    for (int i = 0; i < world->count; i++) {
+        const Placement *p = &world->items[i];
+        if (fprintf(out, "p(%d %d %d ", p->x, p->y, p->turn) < 0) return false;
+        if (strpbrk(p->tile_id, " ()[]#\t\r\n\v\f") &&
+            fprintf(out, "[%zuB]", strlen(p->tile_id)) < 0) return false;
+        if (fputs(p->tile_id, out) == EOF || fputs(")\n", out) == EOF) return false;
+    }
+    return true;
+}
+
+/* Publish only completed saves. link() creates the final name exclusively,
+ * including when another instance exports to the same working directory. */
+static void export_world(const World *world, char *message)
+{
+    char temp[] = ".wfc-save-XXXXXX", name[80];
+    int fd = mkstemp(temp);
+    if (fd < 0) {
+        snprintf(message, MESSAGE_SIZE, "Export failed: %s", strerror(errno));
+        return;
+    }
+    FILE *out = fdopen(fd, "wb");
+    int error = 0;
+    if (!out) { error = errno; close(fd); }
+    else {
+        if (!write_world(out, world) || fflush(out)) error = errno ? errno : EIO;
+        if (!error && ftell(out) > MAP_BYTES) error = EFBIG;
+        if (fclose(out) && !error) error = errno;
+    }
+    if (!error) {
+        struct timespec now;
+        for (int attempt = 0; ; attempt++) {
+            if (clock_gettime(CLOCK_REALTIME, &now)) { error = errno; break; }
+            if (!attempt) snprintf(name, sizeof name, "map-%lld.sexpr", (long long)now.tv_sec);
+            else snprintf(name, sizeof name, "map-%lld.%09ld.sexpr", (long long)now.tv_sec, now.tv_nsec);
+            if (!link(temp, name)) break;
+            if (errno != EEXIST || attempt >= 32) { error = errno; break; }
+        }
+    }
+    unlink(temp);
+    if (error) snprintf(message, MESSAGE_SIZE, "Export failed: %s", strerror(error));
+    else snprintf(message, MESSAGE_SIZE, "Exported %s", name);
+}
+
+static bool record4(const Node *n, char tag, const char *values[4])
+{
+    if (!n || n->tag != tag || n->text) return false;
+    n = n->child;
+    for (int i = 0; i < 4; i++) {
+        if (!n || !n->text || !*n->text || n->tag) return false;
+        values[i] = n->text;
+        n = n->next;
+    }
+    return !n;
+}
+
+static bool unsigned_value(const char *s, uint32_t limit, uint32_t *value)
+{
+    uint64_t n = 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return false;
+        n = 10 * n + (unsigned)(*s - '0');
+        if (n > limit) return false;
+    }
+    *value = (uint32_t)n;
+    return true;
+}
+
+static World decode_world(Reader *r, const Rules *rules, char *message)
+{
+    World world = {0};
+    unsigned char *occupied = NULL;
+    int budget = 32;
+    r->node_budget = &budget;
+    Node *row = element(r, 0);
+    const char *v[4], *error = NULL;
+    uint32_t w = 0, h = 0, seed;
+    size_t cap = 0, filled = 0;
+    if (!record4(row, 'v', v) || strcmp(v[0], "1") ||
+        !unsigned_value(v[1], MAX_CELLS, &w) || !unsigned_value(v[2], MAX_CELLS, &h) ||
+        !unsigned_value(v[3], UINT32_MAX, &seed) || !w || !h || (uint64_t)w*h > MAX_CELLS) {
+        error = "invalid map header or unsupported version";
+    } else {
+        world = (World){(int)w, (int)h, 0, seed, NULL};
+        occupied = zero((size_t)w * h, 1);
+    }
+    free_tree(row);
+    skip(r);
+    while (!error && r->pos < r->end) {
+        budget = 32;
+        row = element(r, 0);
+        uint32_t x, y, turn;
+        if (!record4(row, 'p', v) || !unsigned_value(v[0], w-1, &x) ||
+            !unsigned_value(v[1], h-1, &y) || !unsigned_value(v[2], 270, &turn)) {
+            error = "invalid placement";
+        } else {
+            int vi = variant_index(rules, v[3], (int)turn);
+            if (vi < 0) error = "tile ID or facing missing from this catalog";
+            else {
+                const Variant *tile = &rules->variants[vi];
+                if (tile->width > (int)(w-x) || tile->height > (int)(h-y)) error = "tile outside map";
+                for (int dy = 0; !error && dy < tile->height; dy++) {
+                    unsigned char *cells = occupied + (y + dy) * w + x;
+                    if (memchr(cells, 1, tile->width)) error = "overlapping placements";
+                    else memset(cells, 1, tile->width);
+                }
+                if (!error) {
+                    filled += (size_t)tile->width * tile->height;
+                    world.items = grow(world.items, &cap, world.count + 1, sizeof *world.items);
+                    world.items[world.count++] = (Placement){tile->id, (int)x, (int)y, (int)turn};
+                }
+            }
+        }
+        free_tree(row);
+        skip(r);
+    }
+    if (!error && filled != (size_t)w*h) error = "incomplete map";
+    r->node_budget = NULL;
+    free(occupied);
+    if (error) {
+        snprintf(message, MESSAGE_SIZE, "Import failed at byte %zu: %s", r->pos, r->error ? r->error : error);
+        free(world.items);
+        return (World){0};
+    }
+    return world;
+}
+
+static World import_world(const char *name, const Rules *rules, char *message)
+{
+    int fd = open(name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAP_BYTES) {
+        snprintf(message, MESSAGE_SIZE, "Cannot open map (expected a regular file up to 192 MiB)");
+        if (fd >= 0) close(fd);
+        return (World){0};
+    }
+    FILE *in = fdopen(fd, "rb");
+    if (!in) {
+        snprintf(message, MESSAGE_SIZE, "Import failed: %s", strerror(errno));
+        close(fd);
+        return (World){0};
+    }
+    size_t size = (size_t)st.st_size;
+    unsigned char *data = resize(NULL, size, 1);
+    World result = {0};
+    if (fread(data, 1, size, in) == size && fgetc(in) == EOF && !ferror(in)) {
+        Reader reader = {data, 0, size, NULL, NULL};
+        result = decode_world(&reader, rules, message);
+    } else snprintf(message, MESSAGE_SIZE, "Could not read the complete map");
+    fclose(in);
+    free(data);
+    return result;
 }
 
 /* Everything below this point is presentation or application startup. */
@@ -945,14 +1142,13 @@ static int strip_order(const void *pa, const void *pb)
  * without drawing the whole large building over it. Split at half-diamond
  * intervals, where the integer-grid footprint boundaries change slope.
  * The draw list is computed once; zoom/pan only move the camera. */
-static Scene make_scene(const World *world, const Catalog *c)
+static void rebuild_scene(Scene *scene, const World *world, const Catalog *c)
 {
-    Scene scene = {0};
-    load_sprites(&scene, c);
+    scene->strip_count = 0;
     double half_w = c->diamond[0] * 0.5, half_h = c->diamond[1] * 0.5;
     double xmin = DBL_MAX, ymin = DBL_MAX, xmax = -DBL_MAX, ymax = -DBL_MAX;
     if (c->ground_variant >= 0) {
-        Sprite base = scene.sprites[c->ground_variant];
+        Sprite base = scene->sprites[c->ground_variant];
         xmin = (1 - world->height) * half_w - base.anchor.x;
         xmax = (world->width - 1) * half_w - base.anchor.x + base.source.width;
         ymin = 2 * half_h - base.anchor.y;
@@ -960,15 +1156,11 @@ static Scene make_scene(const World *world, const Catalog *c)
     }
     for (int i = 0; i < world->count; i++) {
         Placement p = world->items[i];
-        int vi = 0;
-        for (; vi < c->rules.variant_count; vi++) {
-            const Variant *v = &c->rules.variants[vi];
-            if (v->turn == p.turn && !strcmp(v->id, p.tile_id)) break;
-        }
-        if (vi == c->ground_variant) continue;  /* Already drawn in the ground pass. */
-        if (vi == c->rules.variant_count) fail("Unknown placement '%s' turn %d", p.tile_id, p.turn);
+        int vi = variant_index(&c->rules, p.tile_id, p.turn);
+        if (vi < 0) fail("Unknown placement '%s' turn %d", p.tile_id, p.turn);
+        if (vi == c->ground_variant) continue;
         const Variant *v = &c->rules.variants[vi];
-        Sprite art = scene.sprites[vi];
+        Sprite art = scene->sprites[vi];
         int front_x = p.x + v->width, front_y = p.y + v->height;
         double left = (front_x - front_y) * half_w - art.anchor.x;
         double top = (front_x + front_y) * half_h - art.anchor.y;
@@ -984,13 +1176,12 @@ static Scene make_scene(const World *world, const Catalog *c)
             src.x += (float)(l - left);
             src.width = (float)(h - l);
             Rectangle dst = {(float)l, (float)top, src.width, src.height};
-            scene.strips = grow(scene.strips, &scene.strip_cap, scene.strip_count + 1, sizeof *scene.strips);
-            scene.strips[scene.strip_count++] = (Strip){col, vi, i, depth, src, dst};
+            scene->strips = grow(scene->strips, &scene->strip_cap, scene->strip_count + 1, sizeof *scene->strips);
+            scene->strips[scene->strip_count++] = (Strip){col, vi, i, depth, src, dst};
         }
     }
-    scene.bounds = (Rectangle){xmin, ymin, xmax - xmin, ymax - ymin};
-    if (scene.strip_count) qsort(scene.strips, scene.strip_count, sizeof *scene.strips, strip_order);
-    return scene;
+    scene->bounds = (Rectangle){xmin, ymin, xmax - xmin, ymax - ymin};
+    if (scene->strip_count) qsort(scene->strips, scene->strip_count, sizeof *scene->strips, strip_order);
 }
 
 static float fit_zoom(Rectangle b, int w, int h)
@@ -1016,20 +1207,20 @@ static void zoom_at(Camera2D *camera, Vector2 focus, float factor, float minimum
     camera->target.y += before.y - after.y;
 }
 
-static void update_camera(Camera2D *cam, Rectangle bounds)
+static void update_camera(Camera2D *cam, Rectangle bounds, bool drag, bool wheel_enabled)
 {
     int w = GetScreenWidth(), h = GetScreenHeight();
     if (w < 1 || h < 1) return;
     cam->offset = (Vector2){w * 0.5f, h * 0.5f};
     float dt = fminf(GetFrameTime(), 0.1f);
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && !IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (drag && IsMouseButtonDown(MOUSE_BUTTON_LEFT) && !IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         Vector2 delta = GetMouseDelta();
         cam->target.x -= delta.x / cam->zoom;
         cam->target.y -= delta.y / cam->zoom;
     }
     float min_zoom = fminf(0.1f, 0.5f * fit_zoom(bounds, w, h));
     float wheel = GetMouseWheelMove();
-    if (wheel) zoom_at(cam, GetMousePosition(), powf(1.2f, wheel), min_zoom);
+    if (wheel_enabled && wheel) zoom_at(cam, GetMousePosition(), powf(1.2f, wheel), min_zoom);
     int dx = (int)IsKeyDown(KEY_RIGHT) - (int)IsKeyDown(KEY_LEFT);
     int dy = (int)IsKeyDown(KEY_DOWN) - (int)IsKeyDown(KEY_UP);
     float speed = 600 * dt / cam->zoom;
@@ -1065,16 +1256,139 @@ static void draw_ground(const World *world, const Catalog *c, const Scene *scene
     }
 }
 
-static void display(const World *world, const Catalog *c)
+typedef struct { char *name; struct timespec modified; } SaveFile;
+typedef struct {
+    SaveFile *files;
+    int count, selected, first;
+    bool open;
+} MapPicker;
+
+static int newest_first(const void *pa, const void *pb)
+{
+    const SaveFile *a = pa, *b = pb;
+    if (a->modified.tv_sec != b->modified.tv_sec) return a->modified.tv_sec > b->modified.tv_sec ? -1 : 1;
+    if (a->modified.tv_nsec != b->modified.tv_nsec) return a->modified.tv_nsec > b->modified.tv_nsec ? -1 : 1;
+    return strcmp(a->name, b->name);
+}
+
+static void close_picker(MapPicker *p)
+{
+    for (int i = 0; i < p->count; i++) free(p->files[i].name);
+    free(p->files);
+    *p = (MapPicker){0};
+}
+
+static void open_picker(MapPicker *p, char *message)
+{
+    DIR *dir = opendir(".");
+    if (!dir) {
+        snprintf(message, MESSAGE_SIZE, "Cannot list current directory: %s", strerror(errno));
+        return;
+    }
+    message[0] = 0;
+    p->open = true;
+    size_t cap = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) snprintf(message, MESSAGE_SIZE, "Cannot list all maps: %s", strerror(errno));
+            break;
+        }
+        const char *name = entry->d_name;
+        size_t len = strlen(name);
+        if (len <= 10 || strncmp(name, "map-", 4) || strcmp(name + len - 6, ".sexpr")) continue;
+        struct stat st;
+        if (fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
+        p->files = grow(p->files, &cap, p->count + 1, sizeof *p->files);
+        p->files[p->count++] = (SaveFile){chunk((const unsigned char *)name, len, 0), st.st_mtim};
+    }
+    closedir(dir);
+    if (p->count) qsort(p->files, p->count, sizeof *p->files, newest_first);
+}
+
+static const Color panel_color = {37, 45, 50, 255};
+static const Color active_color = {52, 103, 96, 255};
+
+static bool button(Rectangle rect, const char *label, bool enabled)
+{
+    bool hover = enabled && CheckCollisionPointRec(GetMousePosition(), rect);
+    Color color = hover ? active_color : (Color){59, 70, 77, 255};
+    DrawRectangleRec(rect, color);
+    DrawText(label, (int)rect.x + ((int)rect.width - MeasureText(label, 18))/2,
+             (int)rect.y + ((int)rect.height - 18)/2, 18, enabled ? RAYWHITE : GRAY);
+    return hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+enum Action { NONE, EXPORT, IMPORT, REROLL, LOAD, CANCEL };
+
+static enum Action picker_ui(MapPicker *p)
+{
+    int sw = GetScreenWidth(), sh = GetScreenHeight();
+    int width = sw < 520 ? sw - 24 : 496;
+    int rows = (sh - 150) / 30;
+    if (rows < 1) rows = 1;
+    if (rows > 10) rows = 10;
+    if (rows > p->count) rows = p->count ? p->count : 1;
+    int x = (sw - width)/2, y = (sh - (118 + rows*30))/2;
+    DrawRectangle(0, 0, sw, sh, Fade(BLACK, 0.58f));
+    DrawRectangle(x, y, width, 118 + rows*30, panel_color);
+    DrawText("Import map", x+14, y+12, 22, RAYWHITE);
+    DrawText("Up / Down to select, Enter to open", x+14, y+40, 16, LIGHTGRAY);
+    if (IsKeyPressed(KEY_ESCAPE)) return CANCEL;
+    int step = (IsKeyPressed(KEY_DOWN) || IsKeyPressedRepeat(KEY_DOWN)) -
+               (IsKeyPressed(KEY_UP) || IsKeyPressedRepeat(KEY_UP));
+    float wheel = GetMouseWheelMove();
+    if (wheel) step += wheel > 0 ? -1 : 1;
+    if (p->count) {
+        p->selected += step;
+        if (p->selected < 0) p->selected = 0;
+        if (p->selected >= p->count) p->selected = p->count-1;
+        if (p->selected < p->first) p->first = p->selected;
+        if (p->selected >= p->first + rows) p->first = p->selected - rows + 1;
+    } else DrawText("No map-*.sexpr files in this directory", x+14, y+68, 16, LIGHTGRAY);
+    for (int i = p->first; i < p->first + rows && i < p->count; i++) {
+        Rectangle row = {x+10, y+61+(i-p->first)*30, width-20, 29};
+        bool hover = CheckCollisionPointRec(GetMousePosition(), row);
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) p->selected = i;
+        if (i == p->selected) DrawRectangleRec(row, active_color);
+        BeginScissorMode((int)row.x, (int)row.y, (int)row.width, (int)row.height);
+        DrawText(p->files[i].name, (int)row.x+6, (int)row.y+6, 16, RAYWHITE);
+        EndScissorMode();
+    }
+    int bottom = y+72+rows*30;
+    if (button((Rectangle){x+width-180,bottom,78,32}, "Cancel", true)) return CANCEL;
+    if (button((Rectangle){x+width-94,bottom,80,32}, "Open", p->count > 0) ||
+        (p->count && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) return LOAD;
+    if (p->count) DrawText(TextFormat("%d / %d", p->selected+1, p->count), x+14, bottom+8, 16, LIGHTGRAY);
+    return NONE;
+}
+
+static void display(World *world, const Catalog *c)
 {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     InitWindow(1100, 760, "Isometric WFC | Drag to pan, wheel to zoom | Arrows and +/-");
     if (!IsWindowReady()) fail("raylib could not create a window");
     SetTargetFPS(60);
-    Scene scene = make_scene(world, c);
+    SetWindowMinSize(360, 280);
+    SetExitKey(KEY_NULL);
+    Scene scene = {0};
+    load_sprites(&scene, c);
+    rebuild_scene(&scene, world, c);
+    MapPicker picker = {0};
+    char message[MESSAGE_SIZE] = "";
+    uint32_t reroll_rng = (uint32_t)time(NULL) ^ world->seed;
+    bool ui_drag = false;
     Camera2D camera = fit_camera(scene.bounds, GetScreenWidth(), GetScreenHeight());
     while (!WindowShouldClose()) {
-        update_camera(&camera, scene.bounds);
+        Rectangle toolbar = {8, 8, 272, 42};
+        bool over_bar = CheckCollisionPointRec(GetMousePosition(), toolbar);
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ui_drag = over_bar || picker.open;
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) ui_drag = false;
+        if (!picker.open) {
+            if (IsKeyPressed(KEY_ESCAPE)) break;
+            update_camera(&camera, scene.bounds, !ui_drag, !over_bar);
+        }
         Vector2 tl = GetScreenToWorld2D((Vector2){0,0}, camera);
         Vector2 br = GetScreenToWorld2D((Vector2){GetScreenWidth(),GetScreenHeight()}, camera);
         Rectangle visible = {tl.x, tl.y, br.x - tl.x, br.y - tl.y};
@@ -1088,8 +1402,45 @@ static void display(const World *world, const Catalog *c)
                 DrawTexturePro(scene.sprites[p->vi].texture, p->src, p->dst, (Vector2){0,0}, 0, WHITE);
         }
         EndMode2D();
+        DrawRectangleRec(toolbar, panel_color);
+        enum Action action = NONE;
+        if (button((Rectangle){12,12,84,34}, "Export", !picker.open)) action = EXPORT;
+        if (button((Rectangle){102,12,84,34}, "Import", !picker.open)) action = IMPORT;
+        if (button((Rectangle){192,12,84,34}, "Reroll", !picker.open)) action = REROLL;
+        if (picker.open) action = picker_ui(&picker);
+        if (*message) {
+            int y = GetScreenHeight() - 34;
+            DrawRectangle(0, y, GetScreenWidth(), 34, panel_color);
+            DrawText(message, 12, y+8, 16, RAYWHITE);
+        }
         EndDrawing();
+
+        World next = {0};
+        if (action == EXPORT) export_world(world, message);
+        if (action == IMPORT) open_picker(&picker, message);
+        if (action == CANCEL) { close_picker(&picker); message[0] = 0; }
+        if (action == LOAD) {
+            const char *name = picker.files[picker.selected].name;
+            next = import_world(name, &c->rules, message);
+            if (next.count) {
+                snprintf(message, sizeof message, "Imported %s", name);
+                close_picker(&picker);
+            }
+        }
+        if (action == REROLL) {
+            Rules settings = c->rules;
+            do { settings.seed = random32(&reroll_rng); } while (settings.seed == world->seed);
+            next = generate(&settings, message);
+            if (next.count) snprintf(message, sizeof message, "Generated seed %u", next.seed);
+        }
+        if (next.count) {
+            free(world->items);
+            *world = next;
+            rebuild_scene(&scene, world, c);
+            camera = fit_camera(scene.bounds, GetScreenWidth(), GetScreenHeight());
+        }
     }
+    close_picker(&picker);
     for (int i = 0; i < scene.image_count; i++) UnloadTexture(scene.images[i].texture);
     free(scene.images); free(scene.sprites); free(scene.strips);
     CloseWindow();
@@ -1107,12 +1458,15 @@ int main(int argc, char **argv)
     size_t length;
     unsigned char *data = read_file(manifest_path, &length);
     source = data;
-    Reader reader = {data, 0, length};
+    Reader reader = {data, 0, length, NULL, NULL};
     Node *root = element(&reader, 0);
+    if (!root) invalid(reader.pos, "%s", reader.error);
     skip(&reader);
     if (reader.pos != length) invalid(reader.pos, "expected exactly one manifest");
     Catalog c = catalog(root);
-    World world = generate(&c.rules);
+    char message[MESSAGE_SIZE];
+    World world = generate(&c.rules, message);
+    if (!world.count) fail("%s: %s", manifest_path, message);
     printf("%dx%d, %d placements, seed %u\n", world.width, world.height, world.count, world.seed);
     if (!check) display(&world, &c);
     free(world.items); free(c.rules.variants); free(c.rules.states);
