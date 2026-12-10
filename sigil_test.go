@@ -9,7 +9,7 @@ import (
 )
 
 func TestSigilEvents(t *testing.T) {
-	c := sx.NewCursor([]byte("g(k[3B]fox![3B])#}s[END]a bEND [3E]bob() x ())"))
+	c := sx.NewCursor([]byte("g(k[3B]fox![3B])#}s[END]a bEND bob() x ())"))
 	for _, want := range []struct {
 		kind   sx.EventKind
 		sigil  byte
@@ -38,28 +38,10 @@ func TestSigilEvents(t *testing.T) {
 	}
 }
 
-func TestSigilOnSizedElement(t *testing.T) {
-	for _, src := range []string{"g[12E][8E](k[1B]x)", "[13E]g[8E](k[1B]x)", "[13E][9E]g(k[1B]x)", "g[13E]#ok\n(k[1B]x) "} {
-		e, err := sx.Unmarshal(strings.NewReader(src))
-		if err != nil {
-			t.Fatalf("%q: %v", src, err)
-		}
-		kids := e.Children()
-		if e.Kind() != sx.ElementKindGroup || e.Sigil() != 'g' || len(kids) != 1 || kids[0].Sigil() != 'k' || string(kids[0].Bytes()) != "x" {
-			t.Fatalf("%q: %+v", src, e)
-		}
-	}
-	for _, src := range []string{"a[3E]b()", "a[7E][3E]a()", "a[3E]foo", "a[1E]k[0B]", "a[1E] ", "a[3E](x"} {
-		if _, err := sx.Parse([]byte(src)); err == nil {
-			t.Errorf("accepted %q", src)
-		}
-	}
-}
-
 func TestSigilAlphabet(t *testing.T) {
 	for i := 0; i < 256; i++ {
 		b := byte(i)
-		if strings.IndexByte("()[]# \t\n\v\f\r", b) >= 0 {
+		if strings.IndexByte("()[]{}# \t\n\v\f\r", b) >= 0 {
 			continue // These bytes already have structural meaning.
 		}
 		doc, err := sx.Parse([]byte{b, '[', '0', 'B', ']'})
@@ -73,20 +55,5 @@ func TestSigilAlphabet(t *testing.T) {
 		} else if len(doc) != 2 || doc[0].Sigil() != 0 || !doc[0].IsSymbol() || string(doc[0].Bytes()) != string([]byte{b}) || doc[1].Sigil() != 0 {
 			t.Fatalf("prefix %02x: expected symbol and untagged chunk, got %+v", b, doc)
 		}
-	}
-}
-
-func TestSkipTaggedSized(t *testing.T) {
-	// Skipping trusts even malformed contents. Probing a tagged byte chunk
-	// must leave both its header and sigil for the next call.
-	c := sx.NewCursor([]byte("x[2E]]}y[1B]z"))
-	if ok, err := c.SkipSized(); !ok || err != nil {
-		t.Fatalf("SkipSized() = %v, %v", ok, err)
-	}
-	if ok, err := c.SkipSized(); ok || err != nil {
-		t.Fatalf("SkipSized() on byte chunk = %v, %v", ok, err)
-	}
-	if got, err := c.Next(); err != nil || got.Kind != sx.Chunk || got.Sigil != 'y' || string(got.Bytes) != "z" {
-		t.Fatalf("next sibling = %+v, %v", got, err)
 	}
 }

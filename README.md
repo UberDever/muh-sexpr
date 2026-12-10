@@ -80,8 +80,8 @@ including its space.
 
 ## Parser performance
 
-`BenchmarkStress` measures cursor traversal, tree construction, skipping sized
-elements, scanning 8 MiB payloads, rejecting malformed input, and encoding
+`BenchmarkStress` measures cursor traversal, tree construction, opening subparsers and skipping
+length-prefixed chunks, scanning 8 MiB payloads, rejecting malformed input, and encoding
 grouped binary records. Its muh-json cases measure real encoding and decoding
 of small records, long text, and deeply nested values. Fixture creation and
 full-content checks are outside the timed loops.
