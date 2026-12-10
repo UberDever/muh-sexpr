@@ -96,3 +96,11 @@ func readDocument(r io.ByteReader) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// Subparser returns an independent cursor over the borrowed chunk bytes, or nil for a group.
+func (e Element) Subparser() *Cursor {
+	if e.Kind() != ElementKindChunk {
+		return nil
+	}
+	return NewCursor(e.data)
+}

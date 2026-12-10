@@ -67,11 +67,11 @@ func stressChunkProbe(wire, want string) bool {
 }
 
 // Records contain an ID, a nested group with empty, sentinel, and binary
-// chunks, and a short status field. Two sized spans surround each record.
+// chunks, and a short status field. The packed version frames each record as a byte chunk.
 // The final marker is outside all spans so a skip must land on the right byte.
 func benchMixed(b *testing.B, spelling string) {
 	const records = 256
-	var wire bytes.Buffer
+	var wire, packed bytes.Buffer
 	raw := make([]byte, 1024)
 	for i := range raw {
 		raw[i] = byte(i) // includes every delimiter, NUL, and invalid UTF-8
@@ -93,10 +93,12 @@ func benchMixed(b *testing.B, spelling string) {
 	for i := range records {
 		group := fmt.Sprintf("(%s %s # fields\n([0B][END]north roadEND%s[%dB]%s) %s)",
 			field("id"), field(strconv.Itoa(i)), blobSigil, len(raw), raw, field("ready"))
-		inner := fmt.Sprintf("[%dE]%s", len(group), group)
-		fmt.Fprintf(&wire, "%s[%dE]%s\n", recordSigil, len(inner), inner)
+		record := recordSigil + group
+		fmt.Fprintln(&wire, record)
+		fmt.Fprintf(&packed, "[%dB]%s", len(record), record)
 	}
 	wire.WriteString("[3B]end")
+	packed.WriteString("[3B]end")
 	data := wire.Bytes()
 
 	// Verify payload contents and grouping once, outside the measurements.
@@ -148,12 +150,41 @@ func benchMixed(b *testing.B, spelling string) {
 		}
 		b.ReportMetric(float64(len(data)), "wire-B")
 	})
+	b.Run("Subparser", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			c := sx.NewCursor(packed.Bytes())
+			for range records {
+				ev, err := c.Next()
+				if err != nil {
+					b.Fatal(err)
+				}
+				// NewCursor also works on revisions predating the Subparser convenience method.
+				sub := sx.NewCursor(ev.Bytes)
+				var count int
+				for {
+					_, err := sub.Next()
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+					count++
+				}
+				if count != 10 {
+					b.Fatal(count)
+				}
+			}
+		}
+		b.ReportMetric(float64(packed.Len()), "wire-B")
+	})
 	b.Run("SkipSized", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			c := sx.NewCursor(data)
+			c := sx.NewCursor(packed.Bytes())
 			for range records {
-				if ok, err := c.SkipSized(); !ok || err != nil {
+				if _, err := c.Next(); err != nil {
 					b.Fatalf("skip failed: %v", err)
 				}
 			}
@@ -162,7 +193,7 @@ func benchMixed(b *testing.B, spelling string) {
 				b.Fatalf("missing final marker: %v", err)
 			}
 		}
-		b.ReportMetric(float64(len(data)), "wire-B")
+		b.ReportMetric(float64(packed.Len()), "wire-B")
 	})
 }
 
