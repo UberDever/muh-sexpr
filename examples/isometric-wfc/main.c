@@ -72,7 +72,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t stride)
     return resize(p, *cap, stride);
 }
 
-/* muh-sexpr reader for text manifests and map records.
+/* muh-sexpr reader. Wrappers restrict the input span of their nested element.
  * Keep node strings alive until all catalog references have been released. */
 typedef struct Node {
     struct Node *child, *next;
@@ -181,19 +181,29 @@ static Node *element(Reader *r, int depth)
         size_t len = r->pos - header;
         if (!len || r->pos == r->end) return bad_element(r, node, "invalid chunk header");
         r->pos++;
-        bool sized = true;
-        for (size_t j = 0; sized && j < len; j++)
+        unsigned char kind = data[header + len - 1];
+        bool sized = len > 1 && (kind == 'B' || kind == 'E');
+        for (size_t j = 0; sized && j < len - 1; j++)
             sized = data[header + j] >= '0' && data[header + j] <= '9';
         if (sized) {
             size_t n = 0;
-            for (size_t j = 0; j < len; j++) {
+            for (size_t j = 0; j < len - 1; j++) {
                 unsigned digit = data[header + j] - '0';
                 if (n > (SIZE_MAX - digit) / 10) return bad_element(r, node, "chunk length overflow");
                 n = n * 10 + digit;
             }
             if (n > r->end - r->pos) return bad_element(r, node, "chunk exceeds enclosing span");
-            if (memchr(data + r->pos, 0, n)) return bad_element(r, node, "NUL in text");
-            node->text = chunk(data + r->pos, n, start);
+            if (kind == 'E') {
+                Reader sub = {data, r->pos, r->pos + n, NULL, r->node_budget};
+                free(node);
+                node = element(&sub, depth + 1);
+                if (!node) { r->pos = sub.pos; return bad_element(r, NULL, sub.error); }
+                skip(&sub);
+                if (sub.pos != sub.end) return bad_element(r, node, "expected one sized element");
+            } else {
+                if (memchr(data + r->pos, 0, n)) return bad_element(r, node, "NUL in text");
+                node->text = chunk(data + r->pos, n, start);
+            }
             r->pos += n;
         } else {
             size_t payload = r->pos;
@@ -286,17 +296,24 @@ typedef struct {
 typedef struct {
     const char *id;
     int turn, width, height;
+    const char *legacy_id;
 } Variant;
+enum HarborRole { NO_HARBOR, CRANE, WAREHOUSE, BOAT, PIER_BASE, PIER_END };
 enum Habitat { CITY, CLEARING, FOREST, LAKE };
 typedef struct {
     int variant, x, y, socket[DIRS];
     enum Habitat habitat;
+    enum HarborRole harbor;
     double weight, wlogw;
 } State;
 typedef struct {
     int width, height, boundary, socket_count;
-    int road_socket, block_size[2];
-    int water_socket, forest_percent, lake_percent;
+    int road_socket, lot_socket, block_size[2];
+    int corridor_socket[2], side_street_percent;
+    bool waterfront, map_amounts;
+    unsigned harbor_roles;
+    int water_amount, forest_amount;
+    int water_socket, forest_percent, lake_percent, wooded_pond_percent;
     uint32_t seed;
     State *states;
     int state_count;
@@ -333,9 +350,9 @@ static int socket_id(Catalog *c, const char *name)
 static void add_view(Catalog *c, Node *view, const char *id, int w, int h,
                      int *edge[DIRS], double mass, unsigned *turns)
 {
-    const char *keys[] = {"turn", "image", "anchor", "rect"};
-    Node *v[4] = {0};
-    fields(view, keys, v, 4, 0);
+    const char *keys[] = {"turn", "image", "anchor", "rect", "legacy-id"};
+    Node *v[5] = {0};
+    fields(view, keys, v, 5, 0);
     for (int i = 0; i < 3; i++) need(v[i], view, keys[i]);
     int angle = (int)integer(v[0], 0, 270), q = angle / 90;
     if (angle % 90 || (*turns & (1u << q))) invalid(v[0]->at, "invalid or repeated facing");
@@ -351,7 +368,7 @@ static void add_view(Catalog *c, Node *view, const char *id, int w, int h,
     size_t prev = c->variant_cap;
     r->variants = grow(r->variants, &c->variant_cap, vi + 1, sizeof *r->variants);
     if (prev != c->variant_cap) c->art = resize(c->art, c->variant_cap, sizeof *c->art);
-    Variant var = {id, angle, q % 2 ? h : w, q % 2 ? w : h};
+    Variant var = {id, angle, q % 2 ? h : w, q % 2 ? w : h, v[4] ? word(v[4]) : NULL};
     r->variants[vi] = var;
     c->art[vi] = art;
     int area = w * h, start = r->state_count;
@@ -377,9 +394,9 @@ static void add_view(Catalog *c, Node *view, const char *id, int w, int h,
 
 static void load_tile(Catalog *c, Node *tile)
 {
-    const char *keys[] = {"id", "footprint", "weight", "edges", "habitat"};
-    Node *v[5] = {0};
-    fields(tile, keys, v, 5, 'v');
+    const char *keys[] = {"id", "footprint", "weight", "edges", "habitat", "harbor"};
+    Node *v[6] = {0};
+    fields(tile, keys, v, 6, 'v');
     for (int i = 0; i < 4; i++) need(v[i], tile, keys[i]);
     const char *id = word(v[0]);
     for (int i = 0; i < c->rules.variant_count; i++)
@@ -419,11 +436,24 @@ static void load_tile(Catalog *c, Node *tile)
         else invalid(v[4]->at, "unknown habitat '%s'", role);
         if (wh[0] != 1 || wh[1] != 1) invalid(v[4]->at, "park tiles must occupy a single cell");
     }
+    enum HarborRole harbor = NO_HARBOR;
+    if (v[5]) {
+        const char *names[] = {"", "crane", "warehouse", "boat", "pier_base", "pier_end"};
+        for (int j = CRANE; j <= PIER_END; j++)
+            if (!strcmp(word(v[5]), names[j])) harbor = (enum HarborRole)j;
+        if (!harbor || wh[0] != 1 || wh[1] != 1 ||
+            habitat != (harbor >= BOAT ? LAKE : CITY))
+            invalid(v[5]->at, "invalid harbor role, footprint or habitat");
+        c->rules.harbor_roles |= 1u << harbor;
+    }
     int start = c->rules.state_count;
     unsigned turns = 0;
     for (Node *n = tile->child; n; n = n->next)
         if (n->tag == 'v') add_view(c, n, id, wh[0], wh[1], edge, mass / views, &turns);
-    for (int k = start; k < c->rules.state_count; k++) c->rules.states[k].habitat = habitat;
+    for (int k = start; k < c->rules.state_count; k++) {
+        c->rules.states[k].habitat = habitat;
+        c->rules.states[k].harbor = harbor;
+    }
     for (int d = 0; d < DIRS; d++) free(edge[d]);
 }
 
@@ -448,13 +478,33 @@ static Catalog catalog(Node *root)
     for (Node *n = root->child; n; n = n->next) if (n->tag == 't') load_tile(&c, n);
     if (!c.rules.variant_count) invalid(root->at, "manifest needs at least one tile");
     if (v[6]) {
-        const char *street_keys[] = {"socket", "block-size"};
-        Node *options[2] = {0};
-        fields(v[6], street_keys, options, 2, 0);
+        const char *street_keys[] = {"socket", "block-size", "lot-socket", "corridors", "side-street-percent"};
+        Node *options[5] = {0};
+        fields(v[6], street_keys, options, 5, 0);
         const char *label = word(need(options[0], v[6], "socket"));
         for (int i = 0; i < c.label_count; i++)
             if (!strcmp(c.labels[i], label)) c.rules.road_socket = c.label_ids[i];
         if (!c.rules.road_socket) invalid(options[0]->at, "no tile has socket '%s'", label);
+        if (options[2]) {
+            const char *lot = word(options[2]);
+            for (int i = 0; i < c.label_count; i++)
+                if (!strcmp(c.labels[i], lot)) c.rules.lot_socket = c.label_ids[i];
+            if (!c.rules.lot_socket || c.rules.lot_socket == c.rules.road_socket)
+                invalid(options[2]->at, "expected a lot socket distinct from the street socket");
+        }
+        if (options[3]) {
+            Node *n = options[3]->child;
+            if (!n || !n->next || n->next->next) invalid(options[3]->at, "expected two corridor sockets");
+            for (int j = 0; j < 2; j++, n = n->next) {
+                const char *name = word(n);
+                for (int i = 0; i < c.label_count; i++)
+                    if (!strcmp(c.labels[i], name)) c.rules.corridor_socket[j] = c.label_ids[i];
+                int id = c.rules.corridor_socket[j];
+                if (!id || id == c.rules.road_socket || id == c.rules.lot_socket ||
+                    (j && id == c.rules.corridor_socket[0])) invalid(n->at, "expected a distinct network socket");
+            }
+        }
+        if (options[4]) c.rules.side_street_percent = (int)integer(options[4], 0, 100);
         int *size = c.rules.block_size;
         tuple(need(options[1], v[6], "block-size"), size, 2, 1, MAX_CELLS);
         if (size[1] < 2 * size[0])
@@ -470,16 +520,29 @@ static Catalog catalog(Node *root)
         if (c.ground_variant < 0) invalid(v[7]->at, "ground '%s' needs a 1x1 tile with a turn 0 view", id);
     }
     if (v[8]) {
-        const char *park_keys[] = {"forest-percent", "lake-percent", "water-socket"};
-        Node *options[3] = {0};
-        fields(v[8], park_keys, options, 3, 0);
-        for (int i = 0; i < 3; i++) need(options[i], v[8], park_keys[i]);
+        const char *park_keys[] = {"forest-percent", "lake-percent", "water-socket", "wooded-pond-percent", "waterfront",
+                                   "water-amount", "forest-amount"};
+        Node *options[7] = {0};
+        fields(v[8], park_keys, options, 7, 0);
+        need(options[2], v[8], park_keys[2]);
         Rules *r = &c.rules;
         if (!r->road_socket) invalid(v[8]->at, "parks require street blocks");
-        r->forest_percent = (int)integer(options[0], 0, 100);
-        r->lake_percent = (int)integer(options[1], 0, 100);
-        if (r->forest_percent + r->lake_percent > 100)
-            invalid(v[8]->at, "park percentages exceed 100");
+        r->map_amounts = options[5] || options[6];
+        if (r->map_amounts) {
+            if (options[0] || options[1] || options[3] || options[4])
+                invalid(v[8]->at, "map-wide amounts replace the legacy block and waterfront settings");
+            r->water_amount = (int)integer(need(options[5], v[8], park_keys[5]), 0, 100);
+            r->forest_amount = (int)integer(need(options[6], v[8], park_keys[6]), 0, 100);
+            if (r->water_amount + r->forest_amount > 100)
+                invalid(v[8]->at, "water-amount and forest-amount together exceed 100");
+        } else {
+            r->forest_percent = (int)integer(need(options[0], v[8], park_keys[0]), 0, 100);
+            r->lake_percent = (int)integer(need(options[1], v[8], park_keys[1]), 0, 100);
+            if (options[4]) r->waterfront = integer(options[4], 0, 1) != 0;
+            if (options[3]) r->wooded_pond_percent = (int)integer(options[3], 0, 100);
+            if (r->forest_percent + r->lake_percent > 100)
+                invalid(v[8]->at, "park percentages exceed 100");
+        }
         const char *water = word(options[2]);
         for (int i = 0; i < c.label_count; i++)
             if (!strcmp(c.labels[i], water)) r->water_socket = c.label_ids[i];
@@ -488,7 +551,7 @@ static Catalog catalog(Node *root)
         bool present[LAKE + 1] = {0};
         for (int i = 0; i < r->state_count; i++) present[r->states[i].habitat] = true;
         if (((r->forest_percent || r->lake_percent) && !present[CLEARING]) ||
-            (r->forest_percent && !present[FOREST]) || (r->lake_percent && !present[LAKE]))
+            ((r->forest_amount || r->forest_percent || (r->lake_percent && r->wooded_pond_percent)) && !present[FOREST]) || ((r->water_amount || r->lake_percent || r->waterfront) && !present[LAKE]))
             invalid(v[8]->at, "missing habitat tiles for the requested parks");
     }
     return c;
@@ -538,13 +601,15 @@ static void street_segment(unsigned char *plan, int start, int end, int stride, 
     }
 }
 
+enum { STREET_MASK = 15, BLOCK_LOT = 16 };
 typedef struct { int x, y, w, h; } Block;
-typedef struct { unsigned char habitat, water; } ParkCell;
+typedef struct { unsigned char habitat, water, harbor, facing; } ParkCell;
 typedef struct {
     unsigned char *streets;
     Block *blocks;
     size_t count, capacity;
     ParkCell *parks;
+    unsigned char *corridors; /* low four bits are connections, bit 4 selects the network */
 } Plan;
 
 /* Coordinates are the four enclosing streets, inclusive. Splitting along the
@@ -556,7 +621,14 @@ static void divide_blocks(const Rules *r, Plan *plan, uint32_t *rng,
     int w = right - left - 1, h = bottom - top - 1;
     int length = w > h ? w : h;
     if (length <= r->block_size[1]) {
-        if (r->water_socket && w >= 5 && h >= 5) {
+        if (r->lot_socket) {
+            /* Linear networks can follow two street frontages. The remaining
+             * rectangle admits parcels whose entire perimeter meets land. */
+            for (int y = top + 1 + (h > 1); y < bottom; y++)
+                for (int x = left + 1 + (w > 1); x < right; x++)
+                    plan->streets[y * r->width + x] |= BLOCK_LOT;
+        }
+        if ((r->water_socket || r->side_street_percent) && w >= 5 && h >= 5) {
             plan->blocks = grow(plan->blocks, &plan->capacity, plan->count + 1, sizeof *plan->blocks);
             plan->blocks[plan->count++] = (Block){left + 1, top + 1, w, h};
         }
@@ -580,6 +652,13 @@ static void divide_blocks(const Rules *r, Plan *plan, uint32_t *rng,
     }
 }
 
+static int street_swing(const Rules *r)
+{
+    if (!r->side_street_percent || r->width < 32 || r->height < 24) return 0;
+    int space = (r->width - r->block_size[0] - 4) / 2;
+    return space > 0 ? (int)fmin(5, space) : 0;
+}
+
 static void plan_streets(const Rules *r, Plan *plan)
 {
     if (!r->road_socket) return;
@@ -587,6 +666,7 @@ static void plan_streets(const Rules *r, Plan *plan)
     int min = r->block_size[0];
     if (r->width < min + 2 || r->height < min + 2) return;
     int left = r->width >= min + 4, top = r->height >= min + 4;
+    left += street_swing(r);
     int right = r->width - 1 - left, bottom = r->height - 1 - top;
     int nw = top * r->width + left, se = bottom * r->width + right;
     street_segment(plan->streets, nw, top * r->width + right, 1, EAST);
@@ -600,7 +680,7 @@ static void plan_streets(const Rules *r, Plan *plan)
 /* Shape a patch inside an eligible street block. A stand has a continuous
  * wooded core and thinner edges. A pond keeps a dry bank one cell wide;
  * the cell mask later selects a shore sprite wherever water meets the bank. */
-static void plant_park(const Rules *r, Plan *plan, Block b, bool pond, uint32_t *rng)
+static void plant_park(const Rules *r, Plan *plan, Block b, bool pond, bool wooded, uint32_t *rng)
 {
     double rx = (b.w - 2) * 0.5, ry = (b.h - 2) * 0.5;
     int cx = (b.w - 1) / 2, cy = (b.h - 1) / 2;
@@ -612,7 +692,8 @@ static void plant_park(const Rules *r, Plan *plan, Block b, bool pond, uint32_t 
             bool bank = x == 0 || y == 0 || x + 1 == b.w || y + 1 == b.h;
             enum Habitat cover = CLEARING;
             if (pond) {
-                if (!bank && radius2 <= 1) cover = LAKE;
+                if (!bank && radius2 <= (wooded ? 0.62 : 1.0)) cover = LAKE;
+                else if (wooded && (radius2 < 1.3 || random32(rng) % 100 < 55)) cover = FOREST;
             } else if (radius2 < 0.64 || (radius2 < 1.45 && random32(rng) % 100 < 67)) {
                 cover = FOREST;
             }
@@ -623,7 +704,7 @@ static void plant_park(const Rules *r, Plan *plan, Block b, bool pond, uint32_t 
 
 static void plan_parks(const Rules *r, Plan *plan)
 {
-    if (!r->water_socket) return;
+    if (!r->water_socket || r->map_amounts) return;
     plan->parks = zero((size_t)r->width * r->height, sizeof *plan->parks);
     uint32_t rng = r->seed ^ UINT32_C(0xa6c82d91);
     size_t lakes = (plan->count * r->lake_percent + 50) / 100;
@@ -632,14 +713,378 @@ static void plan_parks(const Rules *r, Plan *plan)
         size_t pick = i + random32(&rng) % (plan->count - i);
         Block selected = plan->blocks[pick];
         plan->blocks[pick] = plan->blocks[i];
-        plant_park(r, plan, selected, i < lakes, &rng);
+        plan->blocks[i] = selected;
+        size_t wooded = (lakes * r->wooded_pond_percent + 50) / 100;
+        plant_park(r, plan, selected, i < lakes, i < wooded, &rng);
     }
-    int offset[] = {-r->width, 1, r->width, -1};
-    for (int i = 0; i < r->width * r->height; i++) {
-        if (plan->parks[i].habitat != LAKE) continue;
-        /* Water always has an enclosing bank, so all four neighbors exist. */
+
+}
+
+/* Join adjacent sides of some blocks with a dogleg. Both endpoints join
+ * existing streets and the land around the bend forms an L-shaped block. */
+static void plan_side_streets(const Rules *r, Plan *plan)
+{
+    if (!r->side_street_percent) return;
+    uint32_t rng = r->seed ^ UINT32_C(0xef22db39);
+    for (size_t i = 0; i < plan->count; i++) {
+        Block b = plan->blocks[i];
+        if ((plan->parks && plan->parks[b.y*r->width+b.x].habitat != CITY) ||
+            random32(&rng) % 100 >= (unsigned)r->side_street_percent) continue;
+        if (b.w >= 8 && b.h >= 8 && random32(&rng) % 3 == 0) {
+            /* A loop with a single approach and clipped corners. */
+            int l = b.x + 1, right = b.x + b.w - 2;
+            int top = b.y + 1, bottom = b.y + b.h - 2, mid = (l + right) / 2;
+            int stride = r->width;
+            street_segment(plan->streets, (b.y-1)*stride+mid, top*stride+mid, stride, SOUTH);
+            for (int j = 0; j < 2; j++) {
+                int y = j ? bottom : top, inner = j ? y-1 : y+1;
+                street_segment(plan->streets, y*stride+l+1, y*stride+right-1, 1, EAST);
+                street_segment(plan->streets, inner*stride+l, inner*stride+l+1, 1, EAST);
+                street_segment(plan->streets, inner*stride+right-1, inner*stride+right, 1, EAST);
+                for (int k = 0; k < 2; k++) {
+                    int x = k ? right-1 : l+1;
+                    street_segment(plan->streets, (j ? inner : y)*stride+x,
+                                   (j ? y : inner)*stride+x, stride, SOUTH);
+                }
+            }
+            street_segment(plan->streets, (top+1)*stride+l, (bottom-1)*stride+l, stride, SOUTH);
+            street_segment(plan->streets, (top+1)*stride+right, (bottom-1)*stride+right, stride, SOUTH);
+            continue;
+        }
+        int x = b.x + 2 + (int)(random32(&rng) % (b.w - 4));
+        int y = b.y + 2 + (int)(random32(&rng) % (b.h - 4));
+        int end_x = (random32(&rng) & 1) ? b.x-1 : b.x+b.w;
+        int end_y = (random32(&rng) & 1) ? b.y-1 : b.y+b.h;
+        int a = y*r->width + x, h = y*r->width + end_x, v = end_y*r->width + x;
+        street_segment(plan->streets, a < h ? a : h, a < h ? h : a, 1, EAST);
+        street_segment(plan->streets, a < v ? a : v, a < v ? v : a, r->width, SOUTH);
+    }
+}
+
+/* Shift successive rows together so parallel streets sweep through neighborhoods.
+ * At each change of alignment a horizontal step joins the two vertical runs. */
+static void warp_streets(const Rules *r, Plan *plan)
+{
+    int swing = street_swing(r);
+    if (!swing || !plan->streets) return;
+    int w = r->width, h = r->height;
+    unsigned char *streets = zero((size_t)w*h, 1);
+    ParkCell *parks = plan->parks ? zero((size_t)w*h, sizeof *parks) : NULL;
+    uint32_t rng = r->seed ^ UINT32_C(0xed2d7b19);
+    int shift = 0, target = 0, remaining = 0;
+    for (int y = 0; y < h; y++) {
+        if (remaining-- <= 0) {
+            target = (int)(random32(&rng) % (2*swing+1)) - swing;
+            remaining = 4 + (int)(random32(&rng) % 15);
+        }
+        int next = shift + (target > shift) - (target < shift);
+        for (int x = swing; x < w-swing; x++) {
+            int from = y*w+x, to = from+shift;
+            unsigned char cell = plan->streets[from];
+            streets[to] |= cell & BLOCK_LOT;
+            if (parks) parks[to] = plan->parks[from];
+            if (cell & (1 << EAST)) street_segment(streets, to, to+1, 1, EAST);
+            if (cell & (1 << SOUTH)) {
+                int turn = to + next-shift;
+                street_segment(streets, turn < to ? turn : to, turn < to ? to : turn, 1, EAST);
+                street_segment(streets, turn, turn+w, w, SOUTH);
+            }
+        }
+        shift = next;
+    }
+    free(plan->streets); plan->streets = streets;
+    if (parks) {
+        for (int i = 0; i < w*h; i++)
+            if (streets[i] & STREET_MASK) parks[i].habitat = CITY;
+        free(plan->parks); plan->parks = parks;
+    }
+}
+
+/* Preserve the original estuary for catalogs using block percentages. */
+static void plan_waterfront(const Rules *r, Plan *plan)
+{
+    int w = r->width, h = r->height;
+    if (!r->waterfront || w < 12 || h < 12) return;
+    uint32_t rng = r->seed ^ UINT32_C(0x390851e7);
+    double phase = (random32(&rng) % 628) / 100.0;
+    double bend = (random32(&rng) % 628) / 100.0;
+    bool mirror = random32(&rng) & 1;
+    int source = w/6;
+    for (int x = 0; x < w; x++) {
+        double t = (double)(x-source)/w;
+        double center = h*0.49 + fmin(h*0.18,w*0.07)*sin(9*t+bend)
+                               + fmin(h*0.06,w*0.022)*sin(21*t+phase);
+        double radius = fmax(1.0, fmin(h,w)*(0.008 + 0.045*t));
+        for (int y = 0; y < h; y++) {
+            double v = (double)y/h;
+            double coast = w*(0.84 + 0.055*sin(7*v+phase) + 0.025*sin(17*v+bend));
+            if (x < coast && (x < source || fabs(y-center) > radius)) continue;
+            int i = y*w+(mirror ? w-1-x : x);
+            plan->parks[i].habitat = LAKE;
+        }
+    }
+}
+
+typedef struct { double score; int cell; } TerrainCandidate;
+
+static int compare_terrain(const void *a, const void *b)
+{
+    const TerrainCandidate *x = a, *y = b;
+    if (x->score != y->score) return x->score < y->score ? -1 : 1;
+    return x->cell - y->cell;
+}
+
+/* Rank the union of the coast, inland channel and pond basins once. Overlap
+ * consumes one water cell. Rank only the remaining dry cells for woodland. */
+static void plan_terrain_amounts(const Rules *r, Plan *plan)
+{
+    int w = r->width, h = r->height, cells = w*h;
+    int water = (cells*r->water_amount + 50)/100;
+    int forest = (cells*r->forest_amount + 50)/100;
+    if (forest > cells-water) forest = cells-water;
+    plan->parks = zero(cells, sizeof *plan->parks);
+    if (!water && !forest) return;
+    uint32_t rng = r->seed ^ UINT32_C(0x390851e7);
+    double phase = (random32(&rng) % 628) / 100.0;
+    double bend = (random32(&rng) % 628) / 100.0;
+    bool mirror = random32(&rng) & 1;
+    TerrainCandidate *rank = resize(NULL, cells, sizeof *rank);
+    for (int y = 0; y < h; y++) {
+        double v = (y+0.5)/h;
+        double coast_width = 0.65 + 0.16*sin(7*v+phase) + 0.09*sin(17*v+bend);
+        double channel = 0.36 + 0.11*sin(8*v+bend) + 0.035*sin(19*v+phase);
+        for (int x = 0; x < w; x++) {
+            double u = (mirror ? w-x-0.5 : x+0.5)/w;
+            double coast = (1-u)/coast_width;
+            /* Taper the upstream end inland so roads can pass around it. */
+            double river = hypot((u-channel)*8, fmax(0.0, 0.18-v)*3);
+            /* Offset each pond basin within its own patch of terrain. */
+            uint32_t patch = r->seed ^ ((uint32_t)(x/36)*73856093u) ^ ((uint32_t)(y/32)*19349663u);
+            double dx = (x%36 - (9 + (int)(random32(&patch)%18)))/13.0;
+            double dy = (y%32 - (8 + (int)(random32(&patch)%16)))/10.0;
+            double pond = dx*dx + dy*dy + (random32(&patch)%60)/100.0;
+            int i = y*w+x;
+            rank[i] = (TerrainCandidate){fmin(coast, fmin(river, pond)), i};
+        }
+    }
+    qsort(rank, cells, sizeof *rank, compare_terrain);
+    for (int i = 0; i < water; i++) plan->parks[rank[i].cell].habitat = LAKE;
+    if (forest) {
+        for (int i = water; i < cells; i++) {
+            int at = rank[i].cell, x = at%w, y = at/w;
+            double woods = sin(x*0.14 + sin(y*0.09) + phase) + cos(y*0.17+bend)
+                         + 0.55*sin(x*0.25 + y*0.19 + bend) + 0.25*cos(x*0.52-y*0.33+phase);
+            if (plan->streets[at] & STREET_MASK) woods += 8;
+            rank[i].score = woods;
+        }
+        qsort(rank+water, cells-water, sizeof *rank, compare_terrain);
+        for (int i = water; i < water+forest; i++) plan->parks[rank[i].cell].habitat = FOREST;
+    }
+    free(rank);
+}
+
+static void trim_terrain_streets(const Rules *r, Plan *plan)
+{
+    int w = r->width, h = r->height, delta[] = {-w, 1, w, -1};
+    for (int i = 0; i < w*h; i++) {
+        int habitat = plan->parks[i].habitat;
+        if (habitat != LAKE && habitat != FOREST) continue;
         for (int d = 0; d < DIRS; d++)
-            if (plan->parks[i + offset[d]].habitat == LAKE) plan->parks[i].water |= 1u << d;
+            if (plan->streets[i] & (1 << d))
+                plan->streets[i+delta[d]] &= ~(1 << ((d+2)%4));
+        plan->streets[i] = 0;
+    }
+    for (int i = 0; i < w*h; i++) {
+        int at = i, mask;
+        while ((mask = plan->streets[at] & STREET_MASK) && !(mask & (mask-1))) {
+            int d = 0;
+            while (!(mask & (1 << d))) d++;
+            plan->streets[at] &= ~STREET_MASK;
+            at += delta[d];
+            plan->streets[at] &= ~(1 << ((d+2)%4));
+        }
+    }
+}
+
+static void mark_water_edges(const Rules *r, Plan *plan)
+{
+    if (!plan->parks) return;
+    int w = r->width, h = r->height, delta[] = {-w, 1, w, -1};
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        int i = y*w+x;
+        if (plan->parks[i].habitat != LAKE) continue;
+        bool rim[] = {y == 0, x == w-1, y == h-1, x == 0};
+        for (int d = 0; d < DIRS; d++) {
+            bool wet = rim[d] ? (!r->boundary || r->boundary == r->water_socket)
+                              : plan->parks[i+delta[d]].habitat == LAKE;
+            if (wet) plan->parks[i].water |= 1 << d;
+        }
+    }
+}
+
+/* A quay occupies seven cells of frontage. Each finger follows the existing
+ * bank independently. The access road loops behind the warehouses and joins
+ * an existing street, leaving every water and woodland cell in place. */
+typedef struct {
+    int center, along, outward, facing, shore[3], access_length;
+} HarborSite;
+
+static bool harbor_site(const Plan *plan, HarborSite *site)
+{
+    int a = site->along, n = site->outward, c = site->center;
+    bool connected = false;
+    for (int j = -3; j <= 3; j++) {
+        for (int k = -2; k <= 0; k++) {
+            int at = c+j*a+k*n;
+            if (plan->parks[at].habitat != CITY) return false;
+            bool road = plan->streets[at] & STREET_MASK;
+            if (k == -1 && abs(j) < 3 && road) return false;
+            connected |= road;
+        }
+    }
+    for (int f = 0; f < 3; f++) {
+        int at = c+(2*f-2)*a, depth = 1;
+        while (depth <= 5 && plan->parks[at+depth*n].habitat == CITY &&
+               !(plan->streets[at+depth*n] & STREET_MASK)) depth++;
+        if (depth < 2 || depth > 5) return false;
+        int shore = at + depth*n;
+        int shore_mask = STREET_MASK ^ (1 << ((site->facing+2)%4));
+        if (plan->parks[shore].water != shore_mask ||
+            plan->parks[shore+n].water != STREET_MASK ||
+            plan->parks[shore+2*n].water != STREET_MASK) return false;
+        site->shore[f] = shore;
+    }
+    site->access_length = 0;
+    for (int depth = 3; !connected && depth <= 9; depth++) {
+        int at = c-depth*n;
+        if (plan->parks[at].habitat != CITY) break;
+        connected = (plan->streets[at] & STREET_MASK) != 0;
+        site->access_length = depth-2;
+    }
+    return connected;
+}
+
+static void quay_segment(unsigned char *streets, int first, int last, int stride)
+{
+    if (first > last) { int tmp = first; first = last; last = tmp; }
+    street_segment(streets, first, last, abs(stride), abs(stride) == 1 ? EAST : SOUTH);
+}
+
+/* A harbor needs a navigable water body. Label connected water once so a
+ * small ornamental pond cannot outrank a sheltered river or coastal inlet. */
+static unsigned char *harbor_water(const Rules *r, const Plan *plan)
+{
+    int w = r->width, cells = w*r->height, delta[] = {-w, 1, w, -1};
+    unsigned char *basin = zero(cells, 1);
+    int *queue = resize(NULL, cells, sizeof *queue);
+    for (int i = 0; i < cells; i++) {
+        if (basin[i] || plan->parks[i].habitat != LAKE) continue;
+        int count = 1;
+        basin[i] = 1;
+        queue[0] = i;
+        for (int j = 0; j < count; j++) {
+            int at = queue[j];
+            bool rim[] = {at < w, at%w == w-1, at >= cells-w, at%w == 0};
+            for (int d = 0; d < DIRS; d++) {
+                int next = at + delta[d];
+                if (rim[d] || basin[next] || plan->parks[next].habitat != LAKE) continue;
+                basin[next] = 1;
+                queue[count++] = next;
+            }
+        }
+        if (count >= 80)
+            for (int j = 0; j < count; j++) basin[queue[j]] = 2;
+    }
+    free(queue);
+    return basin;
+}
+
+static void plan_harbor(const Rules *r, Plan *plan)
+{
+    unsigned required = (1u << CRANE) | (1u << WAREHOUSE) | (1u << BOAT) |
+                        (1u << PIER_BASE) | (1u << PIER_END);
+    if (!plan->parks || !plan->streets || r->harbor_roles != required) return;
+    int w = r->width, h = r->height, delta[] = {-w,1,w,-1};
+    uint32_t rng = r->seed ^ UINT32_C(0xe564a3b1);
+    unsigned char *basin = harbor_water(r, plan);
+    HarborSite best = {0};
+    int best_score = -1;
+    for (int y = 9; y < h-9; y++) for (int x = 9; x < w-9; x++) {
+        int c = y*w+x;
+        if (plan->parks[c].habitat != CITY) continue;
+        for (int d = 0; d < DIRS; d++) {
+            int n = delta[d], a = d%2 ? w : 1;
+            if (basin[c+5*n] != 2) continue;
+            HarborSite site = {.center=c, .outward=n, .along=a, .facing=d};
+            if (!harbor_site(plan, &site)) continue;
+            /* Favor protected water: land flanking the approach, or a far bank. */
+            int shelter = 0;
+            for (int j = -8; j <= 8; j += 4)
+                shelter += plan->parks[c+j*a+9*n].habitat != LAKE;
+            int score = 20*shelter - site.access_length + (int)(random32(&rng)%16) + 10;
+            if (score > best_score) { best = site; best_score = score; }
+        }
+    }
+    free(basin);
+    if (best_score < 0) return;
+    int c = best.center, a = best.along, n = best.outward;
+    quay_segment(plan->streets, c-3*a, c+3*a, a);
+    quay_segment(plan->streets, c-3*a-2*n, c+3*a-2*n, a);
+    for (int j = -3; j <= 3; j += 6)
+        quay_segment(plan->streets, c+j*a-2*n, c+j*a, n);
+    quay_segment(plan->streets, c-2*n, c-(2+best.access_length)*n, n);
+    for (int j = -2; j <= 2; j++) plan->parks[c+j*a-n].harbor = WAREHOUSE;
+    for (int f = 0; f < 3; f++) {
+        int shore = best.shore[f];
+        plan->parks[shore-n].harbor = CRANE;
+        plan->parks[shore].harbor = PIER_BASE;
+        plan->parks[shore+n].harbor = PIER_END;
+        plan->parks[shore].facing = plan->parks[shore+n].facing = best.facing;
+        if (f != 1) plan->parks[shore+2*n].harbor = BOAT;
+    }
+}
+
+/* Reserve narrow connected routes. Corners need open land and each street
+ * intersection needs the matching straight, perpendicular crossing sprite. */
+static void plan_corridors(const Rules *r, Plan *plan)
+{
+    if (!r->corridor_socket[0] || r->width < 12 || r->height < 12) return;
+    int cells = r->width * r->height;
+    plan->corridors = zero(cells, 1);
+    uint32_t rng = r->seed ^ UINT32_C(0x54f22b31);
+    int target = 2 + cells / 950, placed = 0;
+    for (int attempt = 0; placed < target && attempt < target * 220; attempt++) {
+        int w = 5 + (int)(random32(&rng) % 12), h = 3 + (int)(random32(&rng) % 4);
+        if (random32(&rng) & 1) { int tmp = w; w = h; h = tmp; }
+        if (w + 3 >= r->width || h + 3 >= r->height) continue;
+        int x = 1 + (int)(random32(&rng) % (r->width-w-2));
+        int y = 1 + (int)(random32(&rng) % (r->height-h-2));
+        int indices[48], masks[48], count = 0, crossings = 0;
+        bool fits = true;
+        for (int dy = 0; fits && dy <= h; dy++) {
+            for (int dx = 0; dx <= w; dx++) {
+                bool horizontal = dy == 0 || dy == h, vertical = dx == 0 || dx == w;
+                if (!horizontal && !vertical) continue;
+                int at = (y+dy)*r->width+x+dx;
+                int road = plan->streets[at] & STREET_MASK;
+                int mask = (horizontal && dx < w ? 1 << EAST : 0) |
+                           (horizontal && dx > 0 ? 1 << WEST : 0) |
+                           (vertical && dy < h ? 1 << SOUTH : 0) |
+                           (vertical && dy > 0 ? 1 << NORTH : 0);
+                if (plan->corridors[at] || (plan->parks && (plan->parks[at].habitat != CITY || plan->parks[at].harbor)) ||
+                    (road && ((horizontal && vertical) || road != (STREET_MASK ^ mask)))) {
+                    fits = false;
+                    break;
+                }
+                indices[count] = at;
+                masks[count++] = mask;
+                crossings += road != 0;
+            }
+        }
+        if (!fits || !crossings) continue;
+        for (int i = 0; i < count; i++)
+            plan->corridors[indices[i]] = (unsigned char)(masks[i] | ((placed & 1) << 4));
+        placed++;
     }
 }
 
@@ -772,9 +1217,14 @@ static bool initialize(Solver *s, const Rules *r, const Plan *plan, char *messag
     s->stack = resize(NULL, cells, sizeof *s->stack);
     s->seen = zero(r->socket_count + 1, sizeof *s->seen);
     unsigned char *road_mask = zero(states, 1), *water_mask = zero(states, 1);
+    unsigned char (*network_mask)[2] = zero(states, sizeof *network_mask);
+    unsigned char *non_lot = zero(r->variant_count, 1);
     for (int k = 0; k < states; k++) {
         for (int d = 0; d < DIRS; d++) {
             int socket = r->states[k].socket[d];
+            for (int j = 0; j < 2; j++)
+                if (socket == r->corridor_socket[j]) network_mask[k][j] |= 1u << d;
+            if (socket > 0 && socket != r->lot_socket) non_lot[r->states[k].variant] = 1;
             if (socket == r->road_socket) road_mask[k] |= 1u << d;
             if (socket == r->water_socket) water_mask[k] |= 1u << d;
         }
@@ -789,9 +1239,19 @@ static bool initialize(Solver *s, const Rules *r, const Plan *plan, char *messag
             const Variant *v = &r->variants[p->variant];
             int ox = x - p->x, oy = y - p->y;
             bool fits = ox >= 0 && oy >= 0 && ox + v->width <= r->width && oy + v->height <= r->height;
-            if (plan->streets && road_mask[k] != plan->streets[i]) fits = false;
+            unsigned char corridor = plan->corridors ? plan->corridors[i] : 0;
+            if (corridor && network_mask[k][corridor >> 4] != (corridor & STREET_MASK)) fits = false;
+            if (plan->streets) {
+                unsigned char cell = plan->streets[i];
+                if (road_mask[k] != (cell & STREET_MASK)) fits = false;
+                if (cell == BLOCK_LOT && !corridor && non_lot[p->variant] &&
+                    (!plan->parks || plan->parks[i].habitat == CITY)) fits = false;
+            }
+            enum HarborRole reserved = plan->parks ? plan->parks[i].harbor : NO_HARBOR;
+            if ((reserved || p->harbor >= PIER_BASE) && p->harbor != reserved) fits = false;
             if (plan->parks) {
                 ParkCell cell = plan->parks[i];
+                if (reserved >= PIER_BASE && v->turn != 90*cell.facing) fits = false;
                 bool in_habitat = cell.habitat == CITY ? p->habitat <= CLEARING : p->habitat == cell.habitat;
                 if (!in_habitat || water_mask[k] != cell.water) fits = false;
             }
@@ -803,12 +1263,12 @@ static bool initialize(Solver *s, const Rules *r, const Plan *plan, char *messag
         refresh(s, i);
         if (!s->cell[i].options) {
             snprintf(message, MESSAGE_SIZE, "No tile fits the plan at (%d,%d)", x, y);
-            free(road_mask); free(water_mask);
+            free(network_mask); free(non_lot); free(road_mask); free(water_mask);
             return false;
         }
         enqueue(s, i);
     }
-    free(road_mask); free(water_mask);
+    free(network_mask); free(non_lot); free(road_mask); free(water_mask);
     return true;
 }
 
@@ -852,8 +1312,16 @@ static World generate(const Rules *r, char *message)
     Plan plan = {0};
     plan_streets(r, &plan);
     plan_parks(r, &plan);
+    plan_side_streets(r, &plan);
+    warp_streets(r, &plan);
+    if (r->map_amounts) plan_terrain_amounts(r, &plan);
+    else plan_waterfront(r, &plan);
+    if (r->map_amounts || r->waterfront) trim_terrain_streets(r, &plan);
+    mark_water_edges(r, &plan);
+    plan_harbor(r, &plan);
+    plan_corridors(r, &plan);
     bool possible = initialize(&s, r, &plan, message);
-    free(plan.streets); free(plan.blocks); free(plan.parks);
+    free(plan.streets); free(plan.blocks); free(plan.parks); free(plan.corridors);
     unsigned failures = 0;
     while (possible) {
         if (!propagate(&s)) {
@@ -906,7 +1374,7 @@ static bool write_world(FILE *out, const World *world)
         const Placement *p = &world->items[i];
         if (fprintf(out, "p(%d %d %d ", p->x, p->y, p->turn) < 0) return false;
         if (strpbrk(p->tile_id, " ()[]#\t\r\n\v\f") &&
-            fprintf(out, "[%zu]", strlen(p->tile_id)) < 0) return false;
+            fprintf(out, "[%zuB]", strlen(p->tile_id)) < 0) return false;
         if (fputs(p->tile_id, out) == EOF || fputs(")\n", out) == EOF) return false;
     }
     return true;
@@ -998,6 +1466,12 @@ static World decode_world(Reader *r, const Rules *rules, char *message)
             error = "invalid placement";
         } else {
             int vi = variant_index(rules, v[3], (int)turn);
+            if (vi < 0 && turn == 0) {
+                for (int i = 0; i < rules->variant_count; i++) {
+                    const char *old = rules->variants[i].legacy_id;
+                    if (old && !strcmp(v[3], old)) { vi = i; break; }
+                }
+            }
             if (vi < 0) error = "tile ID or facing missing from this catalog";
             else {
                 const Variant *tile = &rules->variants[vi];
@@ -1010,7 +1484,7 @@ static World decode_world(Reader *r, const Rules *rules, char *message)
                 if (!error) {
                     filled += (size_t)tile->width * tile->height;
                     world.items = grow(world.items, &cap, world.count + 1, sizeof *world.items);
-                    world.items[world.count++] = (Placement){tile->id, (int)x, (int)y, (int)turn};
+                    world.items[world.count++] = (Placement){tile->id, (int)x, (int)y, tile->turn};
                 }
             }
         }
@@ -1396,7 +1870,8 @@ static void display(World *world, const Catalog *c)
         enum Action action = NONE;
         if (button((Rectangle){12,12,84,34}, "Export", !picker.open)) action = EXPORT;
         if (button((Rectangle){102,12,84,34}, "Import", !picker.open)) action = IMPORT;
-        if (button((Rectangle){192,12,84,34}, "Reroll", !picker.open)) action = REROLL;
+        if (button((Rectangle){192,12,84,34}, "Reroll [R]", !picker.open) ||
+            (!picker.open && IsKeyPressed(KEY_R))) action = REROLL;
         if (picker.open) action = picker_ui(&picker);
         if (*message) {
             int y = GetScreenHeight() - 34;
