@@ -9,16 +9,16 @@ import (
 
 func TestMapping(t *testing.T) {
 	for wire, want := range map[string]any{
-		"a(42 true false null)":              []any{"42", "true", "false", "null"},
-		"a(:1.00e+40 :true :false :null)":    []any{json.Number("1.00e+40"), true, false, nil},
-		"a([5B]:true [5B]:null [END]:42END)": []any{":true", ":null", ":42"},
-		`["]:42"`:                            ":42",
-		"a(s[5B]:true q[5B]:null)":           []any{":true", ":null"},
-		"o(k[3B]:42 :true)":                  map[string]any{":42": true},
-		"a(:null {:null})":                   []any{nil, ":null"},
-		"o(:null :42 :false true)":           map[string]any{":null": json.Number("42"), ":false": "true"},
-		"o([0B][0B]a :false a :true)":        map[string]any{"": "", "a": true},
-		"a(a()o())":                          []any{[]any{}, map[string]any{}},
+		"a(42 true false null)":            []any{"42", "true", "false", "null"},
+		"a(:1.00e+40 :true :false :null)":  []any{json.Number("1.00e+40"), true, false, nil},
+		"a([5]:true [5]:null [END]:42END)": []any{":true", ":null", ":42"},
+		`["]:42"`:                          ":42",
+		"a(s[5]:true q[5]:null)":           []any{":true", ":null"},
+		"o(k[3]:42 :true)":                 map[string]any{":42": true},
+		"a(:null {:null})":                 []any{nil, ":null"},
+		"o(:null :42 :false true)":         map[string]any{":null": json.Number("42"), ":false": "true"},
+		"o([0][0]a :false a :true)":        map[string]any{"": "", "a": true},
+		"a(a()o())":                        []any{[]any{}, map[string]any{}},
 	} {
 		got, err := Unmarshal([]byte(wire))
 		if err != nil || !reflect.DeepEqual(got, want) {
@@ -44,15 +44,15 @@ func TestEncoding(t *testing.T) {
 		wire  string
 	}{
 		{map[string]any{"k": "value", "n": json.Number("123")}, "o(k value n :123)"},
-		{[]any{nil, true, false, json.Number("1.20e+3"), "", "雪"}, "a(:null :true :false :1.20e+3 [0B]雪)"},
-		{map[string]any{"": "a#b", "two words": ":"}, "o([0B][3B]a#b [9B]two words [1B]:)"},
-		{map[string]any{"o": map[string]any{}, "s": "two words"}, "o(o o()s [9B]two words)"},
+		{[]any{nil, true, false, json.Number("1.20e+3"), "", "雪"}, "a(:null :true :false :1.20e+3 [0]雪)"},
+		{map[string]any{"": "a#b", "two words": ":"}, "o([0][3]a#b [9]two words [1]:)"},
+		{map[string]any{"o": map[string]any{}, "s": "two words"}, "o(o o()s [9]two words)"},
 		{[]any{"a", []any{}, json.Number("0"), map[string]any{}}, "a(a a():0 o())"},
 		{strings.Repeat("x", 64), strings.Repeat("x", 64)},
-		{strings.Repeat("x", 65), "[65B]" + strings.Repeat("x", 65)},
+		{strings.Repeat("x", 65), "[65]" + strings.Repeat("x", 65)},
 		{json.Number(longNumber), ":" + longNumber},
-		{":true", "[5B]:true"},
-		{"雪 雪", "[7B]雪 雪"},
+		{":true", "[5]:true"},
+		{"雪 雪", "[7]雪 雪"},
 		{map[string]any{":true": "null"}, "o(:true null)"},
 	} {
 		data, err := Marshal(tc.value)

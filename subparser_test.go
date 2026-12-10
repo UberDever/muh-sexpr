@@ -7,7 +7,7 @@ import (
 )
 
 func TestSubparser(t *testing.T) {
-	for _, wire := range []string{"name", "s{name}", "[4B]name", "[3E]name3E"} {
+	for _, wire := range []string{"name", "s{name}", "[4]name", "[004]name", "[3E]name3E"} {
 		data := []byte(wire + " ()")
 		parent := sx.NewCursor(data)
 		ev, err := parent.Next()
@@ -36,7 +36,7 @@ func TestSubparser(t *testing.T) {
 		wire   string
 		events int
 		valid  bool
-	}{{"{}", 0, true}, {"{a b}", 2, true}, {"[1B]()", 1, false}} {
+	}{{"{}", 0, true}, {"{a b}", 2, true}, {"[1]()", 1, false}} {
 		c := sx.NewCursor([]byte(tc.wire))
 		ev, err := c.Next()
 		if err != nil {
@@ -55,7 +55,7 @@ func TestSubparser(t *testing.T) {
 }
 
 func TestNestedSubparser(t *testing.T) {
-	parent := sx.NewCursor([]byte("r[9B]s[3B](x)z tail"))
+	parent := sx.NewCursor([]byte("r[8]s[3](x)z tail"))
 	next := func(c *sx.Cursor) sx.Event {
 		t.Helper()
 		ev, err := c.Next()

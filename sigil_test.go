@@ -9,7 +9,7 @@ import (
 )
 
 func TestSigilEvents(t *testing.T) {
-	c := sx.NewCursor([]byte("g(k[3B]fox![3B])#}s[END]a bEND bob() x ())"))
+	c := sx.NewCursor([]byte("g(k[3]fox![3])#}s[END]a bEND bob() x ())"))
 	for _, want := range []struct {
 		kind   sx.EventKind
 		sigil  byte
@@ -44,7 +44,7 @@ func TestSigilAlphabet(t *testing.T) {
 		if strings.IndexByte("()[]{}# \t\n\v\f\r", b) >= 0 {
 			continue // These bytes already have structural meaning.
 		}
-		doc, err := sx.Parse([]byte{b, '[', '0', 'B', ']'})
+		doc, err := sx.Parse([]byte{b, '[', '0', ']'})
 		if err != nil {
 			t.Fatalf("prefix %02x: %v", b, err)
 		}

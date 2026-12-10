@@ -42,7 +42,7 @@ func stringSize(s string, key bool) int {
 	if shortSymbol(s, key) {
 		return size
 	}
-	size += 4 // One decimal digit plus the framing in [nB].
+	size += 3 // One decimal digit plus the framing in [n].
 	for n := len(s); n >= 10; n /= 10 {
 		size++
 	}
@@ -116,7 +116,7 @@ func appendString(dst []byte, s string, key bool) []byte {
 	if !shortSymbol(s, key) {
 		dst = append(dst, '[')
 		dst = strconv.AppendInt(dst, int64(len(s)), 10)
-		dst = append(dst, 'B', ']')
+		dst = append(dst, ']')
 	}
 	return append(dst, s...)
 }

@@ -10,9 +10,17 @@ import (
 	sx "github.com/UberDever/muh-sexpr"
 )
 
+// Select the revision's byte-count spelling before constructing benchmark fixtures.
+var stressCountEnd = func() string {
+	if stressChunkProbe("[1]x", "x") {
+		return "]"
+	}
+	return "B]"
+}()
+
 // BenchmarkStress also runs on older versions of the parser. Each named parser
-// case uses the same wire bytes. The codec cases use the same
-// logical values. Feature probes only decide which parser cases run.
+// case uses the same payloads with the byte-count spelling for that revision.
+// The codec cases use the same logical values.
 func BenchmarkStress(b *testing.B) {
 	b.Run("FixedWire/Mixed", func(b *testing.B) { benchMixed(b, "Sized") })
 	hasBraces := stressChunkProbe("{fox}", "fox")
@@ -42,7 +50,7 @@ func BenchmarkStress(b *testing.B) {
 		benchLargeChunk(b, fmt.Appendf(nil, "[END-BLOB]%sEND-BLOB", content), content)
 	})
 	b.Run("FixedWire/Scan8MiB/Sized", func(b *testing.B) {
-		benchLargeChunk(b, fmt.Appendf(nil, "[%dB]%s", len(payload), payload), payload)
+		benchLargeChunk(b, fmt.Appendf(nil, "[%d"+stressCountEnd+"%s", len(payload), payload), payload)
 	})
 	b.Run("Feature/Braces/Scan8MiB", func(b *testing.B) {
 		if !hasBraces {
@@ -79,7 +87,7 @@ func benchMixed(b *testing.B, spelling string) {
 	field := func(s string) string {
 		switch spelling {
 		case "Sized":
-			return fmt.Sprintf("[%dB]%s", len(s), s)
+			return fmt.Sprintf("[%d"+stressCountEnd+"%s", len(s), s)
 		case "Braces":
 			return "{" + s + "}"
 		default:
@@ -91,14 +99,14 @@ func benchMixed(b *testing.B, spelling string) {
 		recordSigil, blobSigil = "r", "b"
 	}
 	for i := range records {
-		group := fmt.Sprintf("(%s %s # fields\n([0B][END]north roadEND%s[%dB]%s) %s)",
+		group := fmt.Sprintf("(%s %s # fields\n([0"+stressCountEnd+"[END]north roadEND%s[%d"+stressCountEnd+"%s) %s)",
 			field("id"), field(strconv.Itoa(i)), blobSigil, len(raw), raw, field("ready"))
 		record := recordSigil + group
 		fmt.Fprintln(&wire, record)
-		fmt.Fprintf(&packed, "[%dB]%s", len(record), record)
+		fmt.Fprintf(&packed, "[%d"+stressCountEnd+"%s", len(record), record)
 	}
-	wire.WriteString("[3B]end")
-	packed.WriteString("[3B]end")
+	wire.WriteString("[3" + stressCountEnd + "end")
+	packed.WriteString("[3" + stressCountEnd + "end")
 	data := wire.Bytes()
 
 	// Verify payload contents and grouping once, outside the measurements.

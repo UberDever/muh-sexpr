@@ -72,7 +72,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t stride)
     return resize(p, *cap, stride);
 }
 
-/* muh-sexpr reader. Wrappers restrict the input span of their nested element.
+/* muh-sexpr reader for text manifests and map records.
  * Keep node strings alive until all catalog references have been released. */
 typedef struct Node {
     struct Node *child, *next;
@@ -181,29 +181,19 @@ static Node *element(Reader *r, int depth)
         size_t len = r->pos - header;
         if (!len || r->pos == r->end) return bad_element(r, node, "invalid chunk header");
         r->pos++;
-        unsigned char kind = data[header + len - 1];
-        bool sized = len > 1 && (kind == 'B' || kind == 'E');
-        for (size_t j = 0; sized && j < len - 1; j++)
+        bool sized = true;
+        for (size_t j = 0; sized && j < len; j++)
             sized = data[header + j] >= '0' && data[header + j] <= '9';
         if (sized) {
             size_t n = 0;
-            for (size_t j = 0; j < len - 1; j++) {
+            for (size_t j = 0; j < len; j++) {
                 unsigned digit = data[header + j] - '0';
                 if (n > (SIZE_MAX - digit) / 10) return bad_element(r, node, "chunk length overflow");
                 n = n * 10 + digit;
             }
             if (n > r->end - r->pos) return bad_element(r, node, "chunk exceeds enclosing span");
-            if (kind == 'E') {
-                Reader sub = {data, r->pos, r->pos + n, NULL, r->node_budget};
-                free(node);
-                node = element(&sub, depth + 1);
-                if (!node) { r->pos = sub.pos; return bad_element(r, NULL, sub.error); }
-                skip(&sub);
-                if (sub.pos != sub.end) return bad_element(r, node, "expected one sized element");
-            } else {
-                if (memchr(data + r->pos, 0, n)) return bad_element(r, node, "NUL in text");
-                node->text = chunk(data + r->pos, n, start);
-            }
+            if (memchr(data + r->pos, 0, n)) return bad_element(r, node, "NUL in text");
+            node->text = chunk(data + r->pos, n, start);
             r->pos += n;
         } else {
             size_t payload = r->pos;
@@ -916,7 +906,7 @@ static bool write_world(FILE *out, const World *world)
         const Placement *p = &world->items[i];
         if (fprintf(out, "p(%d %d %d ", p->x, p->y, p->turn) < 0) return false;
         if (strpbrk(p->tile_id, " ()[]#\t\r\n\v\f") &&
-            fprintf(out, "[%zuB]", strlen(p->tile_id)) < 0) return false;
+            fprintf(out, "[%zu]", strlen(p->tile_id)) < 0) return false;
         if (fputs(p->tile_id, out) == EOF || fputs(")\n", out) == EOF) return false;
     }
     return true;

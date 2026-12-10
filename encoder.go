@@ -77,7 +77,7 @@ func (e *Encoder) Chunk(data []byte) error {
 func (e *Encoder) ChunkWithSigil(sigil byte, data []byte) error {
 	h := e.prefix(sigil, '[')
 	h = strconv.AppendInt(h, int64(len(data)), 10)
-	h = append(h, 'B', ']')
+	h = append(h, ']')
 	if err := e.write(h); err != nil {
 		return err
 	}

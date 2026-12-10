@@ -7,16 +7,16 @@ The syntax uses ASCII bytes. Any ASCII-preserving encoding is valid. UTF-8 is re
 | --- | --- |
 | `(...)` | Group, closed by the matching `)`. |
 | `symbol` | Plain byte chunk. |
-| `[nB]payload` | Chunk containing the next `n` bytes. |
+| `[n]payload` | Chunk containing the next `n` bytes. |
 | `[S]payloadS` | Chunk ending at the first exact match for `S`. The closing sentinel is consumed and excluded from the payload. |
 | `{payload}` | Chunk ending at the matching `}`. Nested braces balance and remain in the payload. |
 
 **Headers.** The first `]` ends the header. Its contents must be nonempty and contain no ASCII whitespace.
-Decimal ASCII digits followed by `B` specify a byte count. Every other valid header is a literal sentinel, including `[3E]`, `[123]` and `["]`.
+A header consisting entirely of ASCII digits specifies a decimal byte count. Leading zeros are allowed. Every other valid header is a literal sentinel, including `[3E]`, `[123B]` and `["]`.
 A subparser reads any chunk as an independent document, ending at its last byte.
 
 **Symbols.** A symbol consumes consecutive bytes up to ASCII whitespace, one of `()[]{}#`, or the end of the span.
-`{}` and `[0B]` are empty chunks.
+`{}` and `[0]` are empty chunks.
 
 **Sigils.** At an element boundary, a byte from `!` through `~` excluding `()[]{}#` tags the element if immediately followed by `(`, `{`, or `[` in the same span.
 Thus `k()` is a tagged group and `k ()` starts with a symbol.
@@ -42,7 +42,7 @@ Check gauge #2 (north wall).END
 
 ```text
 l(
-  r[15B](17 [3B])#] ok)
-  [18B]r(18 [0B] offline)
+  r[14](17 [3])#] ok)
+  [17]r(18 [0] offline)
 )
 ```
