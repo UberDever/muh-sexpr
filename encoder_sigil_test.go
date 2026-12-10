@@ -19,7 +19,7 @@ func TestEncodeSigils(t *testing.T) {
 	if err := enc.Finish(); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.String(), "g(![3B]a]b([0B]))"; got != want {
+	if got, want := out.String(), "g(![3]a]b([0]))"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

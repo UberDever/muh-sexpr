@@ -11,7 +11,7 @@ import (
 )
 
 func TestCodec(t *testing.T) {
-	input := []byte("# lead\r\n({a{b}} [5B]x)#{} [9x]END9x) [0B]")
+	input := []byte("# lead\r\n({a{b}} [5]x)#{} [9x]END9x) [0]")
 	doc, err := sx.Parse(input)
 	if err != nil {
 		t.Fatal(err)
@@ -39,21 +39,21 @@ func TestCodec(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if out.String() != "([5B]x)#{})" {
+	if out.String() != "([5]x)#{})" {
 		t.Fatal(out.String())
 	}
-	for _, bad := range []string{"(", ")", "[]", "[a b]", "[3B]ab", "[EOF]x", "{", "}", "{{}", "[9999999999999999999999999B]", "x]"} {
+	for _, bad := range []string{"(", ")", "[]", "[a b]", "[3]ab", "[EOF]x", "{", "}", "{{}", "[9999999999999999999999999]", "x]"} {
 		if _, err := sx.Parse([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	for _, sentinel := range []string{"3E", "9", "9EB", "12xE", "50b", "5B!", "終", "\xff"} {
+	for _, sentinel := range []string{"3E", "123B", "+9", "9EB", "12xE", "50b", "5B!", "終", "\xff"} {
 		doc, err := sx.Parse([]byte("[" + sentinel + "]data" + sentinel))
 		if err != nil || len(doc) != 1 || string(doc[0].Bytes()) != "data" {
 			t.Fatalf("sentinel %q: doc=%v err=%v", sentinel, doc, err)
 		}
 	}
-	for input, offset := range map[string]int{"[a b]": 2, ")": 0, "[3B]a": 5, "[abc": 4, "[]": 1} {
+	for input, offset := range map[string]int{"[a b]": 2, ")": 0, "[3]a": 4, "[abc": 4, "[]": 1} {
 		_, err := sx.Parse([]byte(input))
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("at byte %d:", offset)) {
 			t.Errorf("%q: want error at %d, got %v", input, offset, err)

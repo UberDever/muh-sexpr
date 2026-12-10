@@ -9,7 +9,7 @@
   </g>
   <g id="expression" font-family="'DejaVu Sans Mono', monospace" font-size="28" fill="#211e18">
     <text x="30" y="78"><tspan fill="#984326">g</tspan>(pair</text>
-    <text x="64" y="126"><tspan fill="#984326">c</tspan><tspan fill="#186b65">[3B]</tspan>fox</text>
+    <text x="64" y="126"><tspan fill="#984326">c</tspan><tspan fill="#186b65">[3]</tspan>fox</text>
     <text x="64" y="174">(red tail))</text>
   </g>
   <g fill="none" stroke="#898474" stroke-width="1.8" stroke-linecap="round">

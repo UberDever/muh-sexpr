@@ -82,34 +82,34 @@ func (c *Cursor) ready() error {
 	}
 }
 
-func (c *Cursor) header(pos int) (kind byte, start, end int, err error) {
+func (c *Cursor) header(pos int) (sized bool, start, end int, err error) {
 	tail := c.src[pos+1 : c.limit]
 	i := bytes.IndexByte(tail, ']')
 	if i < 0 {
-		return 0, 0, 0, c.fail(c.limit, "unclosed header")
+		return false, 0, 0, c.fail(c.limit, "unclosed header")
 	}
 	if i == 0 {
-		return 0, 0, 0, c.fail(pos+1, "empty header")
+		return false, 0, 0, c.fail(pos+1, "empty header")
 	}
 	header := tail[:i]
-	numeric := i > 1 && header[i-1] == 'B'
+	numeric := true
 	for j, b := range header {
 		if syntax.Space(b) {
-			return 0, 0, 0, c.fail(pos+1+j, "whitespace in header")
+			return false, 0, 0, c.fail(pos+1+j, "whitespace in header")
 		}
-		if j < i-1 && (b < '0' || b > '9') {
+		if b < '0' || b > '9' {
 			numeric = false
 		}
 	}
 	start = pos + i + 2
 	if !numeric {
-		return 0, start, 0, nil
+		return false, start, 0, nil
 	}
-	n, err := strconv.ParseUint(string(header[:i-1]), 10, 64)
+	n, err := strconv.ParseUint(string(header), 10, 64)
 	if err != nil || n > uint64(c.limit-start) {
-		return 0, 0, 0, c.fail(c.limit, "size exceeds available bytes")
+		return false, 0, 0, c.fail(c.limit, "size exceeds available bytes")
 	}
-	return header[i-1], start, start + int(n), nil
+	return true, start, start + int(n), nil
 }
 
 // Next returns the next event, or io.EOF at document end.
@@ -150,11 +150,11 @@ dispatch:
 		}
 		return Event{}, c.fail(c.limit, "unclosed brace")
 	case '[':
-		kind, start, end, err := c.header(c.pos)
+		sized, start, end, err := c.header(c.pos)
 		if err != nil {
 			return Event{}, err
 		}
-		if kind == 'B' {
+		if sized {
 			c.pos = end
 			return c.chunk(start, end, sigil), nil
 		}

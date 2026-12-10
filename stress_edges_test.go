@@ -33,7 +33,7 @@ func benchCoreEncode(b *testing.B) {
 		}
 		expected.WriteByte('(')
 		for _, field := range rows[i] {
-			fmt.Fprintf(&expected, "[%dB]", len(field))
+			fmt.Fprintf(&expected, "[%d"+stressCountEnd, len(field))
 			expected.Write(field)
 		}
 		expected.WriteByte(')')
@@ -73,7 +73,7 @@ func benchReject(b *testing.B) {
 		header string
 		reason string
 	}{
-		{"TruncatedSized", fmt.Sprintf("[%dB]", size+1), "size exceeds available bytes"},
+		{"TruncatedSized", fmt.Sprintf("[%d"+stressCountEnd, size+1), "size exceeds available bytes"},
 		{"MissingSentinel", "[END]", "missing closing sentinel"},
 	} {
 		b.Run(tc.name, func(b *testing.B) {

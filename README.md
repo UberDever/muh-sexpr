@@ -64,7 +64,7 @@ The same save in muh-json, with line breaks for readability:
 
 ```text
 o(
-  checkpoint o(level [10B]North Gate position a(:12 :-3))
+  checkpoint o(level [10]North Gate position a(:12 :-3))
   inventory a(
     o(item key quantity :1)
     o(item torch quantity :3))
@@ -75,7 +75,7 @@ o(
 
 An `o` group holds alternating keys and values. An `a` group holds array
 elements. The `:` prefix marks numbers, booleans, and null. Short strings
-like `fox` can be symbols. `[10B]` gives the byte length of `North Gate`,
+like `fox` can be symbols. `[10]` gives the byte length of `North Gate`,
 including its space.
 
 ## Parser performance
