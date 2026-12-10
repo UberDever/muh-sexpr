@@ -15,7 +15,7 @@ func TestMapping(t *testing.T) {
 		`["]:42"`:                            ":42",
 		"a(s[5B]:true q[5B]:null)":           []any{":true", ":null"},
 		"o(k[3B]:42 :true)":                  map[string]any{":42": true},
-		"a([5E]:null [9E][5B]:null)":         []any{nil, ":null"},
+		"a(:null {:null})":                   []any{nil, ":null"},
 		"o(:null :42 :false true)":           map[string]any{":null": json.Number("42"), ":false": "true"},
 		"o([0B][0B]a :false a :true)":        map[string]any{"": "", "a": true},
 		"a(a()o())":                          []any{[]any{}, map[string]any{}},
