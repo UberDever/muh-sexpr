@@ -105,3 +105,7 @@ IDs, toolchain, harness hashes, and raw Go benchmark samples. Pull request CI
 compares base and head and publishes the benchstat report in the run summary.
 Inspect time, allocated bytes, allocation count, and encoded size per case.
 An unsupported spelling has no sample on that revision.
+
+## License
+
+The muh-sexpr library and format documentation are licensed under the [MIT License](LICENSE).
