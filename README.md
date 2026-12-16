@@ -108,4 +108,4 @@ An unsupported spelling has no sample on that revision.
 
 ## License
 
-muh-sexpr is licensed under the [GNU General Public License, version 3](LICENSE).
+The muh-sexpr library and format documentation are licensed under the [MIT License](LICENSE).
